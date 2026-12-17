@@ -144,9 +144,10 @@ final class EnvSetSelection {
 /// The manifest's source KIND + opened paths, carried to `resolveRuntime`
 /// for the trust boundary (issue #214 invariant 7). The trust class is
 /// decided from the realpath of the opened file, never the lookup label:
-/// preset/user/inline/TTY-stdin are trusted; project/piped-stdin are not;
-/// a `--file` path is grant-dependent (a `pass:` under a write grant is
-/// refused inside the resolve).
+/// preset/inline/TTY-stdin are trusted; `user` is trusted ONLY when its
+/// realpath lies inside the user dot-dir and outside every write grant;
+/// project/piped-stdin are not; a `--file` path is grant-dependent (a
+/// `pass:` under a write grant is refused inside the resolve).
 enum ManifestSourceKind {
   preset,
   user,
@@ -187,6 +188,9 @@ final class ManifestSourceInfo {
 
   /// Whether `pass:`/`agentRootEnv` may be honored from this source kind
   /// BEFORE any grant check (preset/user/inline/tty-stdin yes; the rest no).
+  /// The `user` kind is only the FIRST gate: the verdict inside the resolve
+  /// still requires the opened realpath to lie inside the user dot-dir and
+  /// outside every write grant (issue #214 P1).
   bool get trustedByKind => _trustedManifestKinds.contains(kind);
 }
 
@@ -227,7 +231,6 @@ final class HarnessRuntime {
     this.extraWritePrefix = const [],
     this.runtimeDirs = const [],
     this.services = const {},
-    this.serviceEnv = const {},
     this.envPolicy = const EnvPolicy(),
     this.envVisibility = const EnvVisibility(),
     this.userDotDir = '',
@@ -266,11 +269,6 @@ final class HarnessRuntime {
 
   /// The `--use-*` flag set folded into this runtime (banners/keying).
   final Set<String> services;
-
-  /// Env overlay from services.yaml profiles (issue #204): injected into
-  /// the confined command's environment at launch — never inside the
-  /// SBPL text, so env values cannot leak into the staged profile.
-  final Map<String, String> serviceEnv;
 
   /// The resolved default-deny child-environment policy (issue #214).
   /// Carried on the runtime; `withGrants` copies it. Never an emit input
@@ -326,7 +324,6 @@ final class HarnessRuntime {
       extraWritePrefix: extraWritePrefix,
       runtimeDirs: runtimeDirs,
       services: services,
-      serviceEnv: serviceEnv,
       envPolicy: envPolicy,
       envVisibility: envVisibility,
       userDotDir: userDotDir,
@@ -485,10 +482,16 @@ HarnessRuntime _resolve(
     folderWrite,
     knobs.write,
   ]);
+  // The user dot-dir facts (both spellings) drive the realpath trust
+  // verdicts for `user` manifests and `env/` env sets (issue #214 P1):
+  // the lookup label earns no trust — the verdict is the OPENED realpath.
+  final userDotDirPath = expandTilde('~/.cube-sandbox', home);
+  final userDotDirRealPath = io.realpath(userDotDirPath) ?? '';
   final trusted = _manifestTrusted(
     manifestSource,
     trustWrite,
     manifestWritePrefix,
+    userDotDirRealPath,
   );
   _refuseUntrustedManifestPass(spec, manifestSource, trusted);
 
@@ -520,6 +523,7 @@ HarnessRuntime _resolve(
       knobs.write,
     ]),
     writePrefixes: manifestWritePrefix,
+    userDotDirReal: userDotDirRealPath,
   );
 
   return HarnessRuntime(
@@ -543,11 +547,10 @@ HarnessRuntime _resolve(
     extraWritePrefix: manifestWritePrefix,
     runtimeDirs: _runtimeDirsFor(spec.command, cwd: cwd, env: env, io: io),
     services: Set.of(services),
-    serviceEnv: grants.env,
     envPolicy: fold.policy,
     envVisibility: fold.visibility,
-    userDotDir: expandTilde('~/.cube-sandbox', home),
-    userDotDirReal: io.realpath(expandTilde('~/.cube-sandbox', home)) ?? '',
+    userDotDir: userDotDirPath,
+    userDotDirReal: userDotDirRealPath,
     projDotDir: '$cwd/.cube-sandbox',
     projDotDirReal: io.realpath('$cwd/.cube-sandbox') ?? '',
     agentRootEnvIgnored: agentRootEnvIgnored,
@@ -556,19 +559,54 @@ HarnessRuntime _resolve(
 }
 
 /// Whether the manifest's `pass:`/`agentRootEnv` may be honored: a
-/// preset/user/inline/TTY-stdin source always may; a `--file` path may only
-/// when its as-typed path AND realpath lie outside every write grant; a
-/// project/piped-stdin source never may.
+/// preset/inline/TTY-stdin source always may; a `user` source may ONLY
+/// when its OPENED realpath lies inside the user dot-dir and outside
+/// every write grant (issue #214 P1 — the lookup label earns no trust;
+/// with empty dot-dir facts the verdict falls back to the grant check);
+/// a `--file` path may only when its as-typed path AND realpath lie
+/// outside every write grant; a project/piped-stdin source never may.
 bool _manifestTrusted(
   ManifestSourceInfo? src,
   List<String> writeGrants,
   List<String> writePrefixes,
+  String userDotDirReal,
 ) {
   if (src == null) return true; // default trusted (UT / bare fixtures)
   if (src.kind == ManifestSourceKind.file) {
     return !_fileUnderAnyWriteGrant(src, writeGrants, writePrefixes);
   }
-  return src.trustedByKind; // preset/user/inline/tty yes; project/piped no
+  if (src.kind == ManifestSourceKind.user) {
+    return _userManifestTrusted(
+      src,
+      writeGrants,
+      writePrefixes,
+      userDotDirReal,
+    );
+  }
+  return src.trustedByKind; // preset/inline/tty yes; project/piped no
+}
+
+/// The `user` verdict (issue #214 P1): trusted ONLY when neither the
+/// as-typed path NOR the opened realpath lies under a write grant, and
+/// the realpath lies inside the user dot-dir. When the dot-dir facts are
+/// empty (bare fixtures — the dot-dir realpath is unknown) the verdict
+/// falls back to the grant check alone.
+bool _userManifestTrusted(
+  ManifestSourceInfo src,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+  String userDotDirReal,
+) {
+  if (_isUnderAnyWriteGrant(
+    src.path ?? '',
+    src.realPath,
+    writeGrants,
+    writePrefixes,
+  )) {
+    return false;
+  }
+  if (userDotDirReal.isEmpty) return true; // facts empty: grant check only
+  return _isUnderPath(userDotDirReal, src.realPath);
 }
 
 /// Grant-dependent `--file` verdict: untrusted when the as-typed path OR
@@ -579,13 +617,40 @@ bool _fileUnderAnyWriteGrant(
   List<String> writeGrants,
   List<String> writePrefixes,
 ) {
-  return _isUnderWriteGrant(src.path ?? '', writeGrants, writePrefixes) ||
-      _isUnderWriteGrant(src.realPath, writeGrants, writePrefixes);
+  return _isUnderAnyWriteGrant(
+    src.path ?? '',
+    src.realPath,
+    writeGrants,
+    writePrefixes,
+  );
+}
+
+/// Whether either spelling of [path] or [realPath] lies under a write
+/// grant (a symlink out of the grant is refused).
+bool _isUnderAnyWriteGrant(
+  String path,
+  String realPath,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+) {
+  return _isUnderWriteGrant(path, writeGrants, writePrefixes) ||
+      _isUnderWriteGrant(realPath, writeGrants, writePrefixes);
+}
+
+/// Whether [path] lies at or under [root] — both macOS spellings of each
+/// side are checked (a `/var` vs `/private/var` mismatch must not flip
+/// the verdict).
+bool _isUnderPath(String root, String path) {
+  if (path.isEmpty) return false;
+  return bothSpellingsOf(
+    root,
+  ).any((r) => bothSpellingsOf(path).any((p) => _isUnderSubpath(p, r)));
 }
 
 /// Refuses a `pass:` in an untrusted manifest source, naming the source:
-/// a project profile (D5/B9), a piped-stdin manifest (D8/B11), or a
-/// `--file` under a write grant (invariant 7).
+/// a project profile (D5/B9), a piped-stdin manifest (D8/B11), a `user`
+/// source whose realpath escapes the trusted dot-dir or sits under a
+/// write grant (issue #214 P1), or a `--file` under a write grant.
 void _refuseUntrustedManifestPass(
   HarnessSpec spec,
   ManifestSourceInfo? src,
@@ -595,9 +660,10 @@ void _refuseUntrustedManifestPass(
   throw _untrustedPassException(src);
 }
 
-/// The refusal for an untrusted source, naming it: a project profile
-/// (D5/B9), a piped-stdin manifest (D8/B11), or a `--file` under a write
-/// grant (invariant 7).
+/// The refusal for an untrusted source, naming the file: a project profile
+/// (D5/B9), a piped-stdin manifest (D8/B11), a `user` manifest whose
+/// realpath escapes the trusted dot-dir or sits under a write grant
+/// (issue #214 P1), or a `--file` under a write grant (invariant 7).
 ConfigException _untrustedPassException(ManifestSourceInfo src) {
   if (src.kind == ManifestSourceKind.project) {
     return ConfigException(
@@ -610,6 +676,15 @@ ConfigException _untrustedPassException(ManifestSourceInfo src) {
     return ConfigException(
       '--yaml -: spec.env.pass refused — stdin is not a terminal (a piped '
       'manifest is an untrusted file)',
+    );
+  }
+  if (src.kind == ManifestSourceKind.user) {
+    final named = src.path ?? src.realPath;
+    final resolved = src.realPath.isEmpty ? '(unresolved)' : src.realPath;
+    return ConfigException(
+      '$named: spec.env.pass refused — the opened manifest resolves to '
+      '$resolved, outside the trusted ~/.cube-sandbox dot-dir or under a '
+      'write grant of this run; keep user manifests in ~/.cube-sandbox/',
     );
   }
   // file under a write grant
@@ -684,6 +759,7 @@ bool _isUnderSubpath(String spelling, String grant) {
   required bool trusted,
   required List<String> writeGrants,
   required List<String> writePrefixes,
+  required String userDotDirReal,
 }) {
   final manifestLabel = _baseName(manifestSource?.path) ?? spec.name;
 
@@ -692,8 +768,14 @@ bool _isUnderSubpath(String spelling, String grant) {
   final sets = _dedupeEnvSets(envSets);
 
   // Env-set PATH items under a write grant may not declare `pass:` (B10);
-  // `inject:` stays allowed. The user env/ dir (envDir origin) is trusted.
-  _refuseSetPassUnderWriteGrant(sets, writeGrants, writePrefixes);
+  // `inject:` stays allowed. The user env/ dir (envDir origin) is trusted
+  // ONLY via its opened realpath (issue #214 P1 mirror).
+  _refuseSetPassUnderWriteGrant(
+    sets,
+    writeGrants,
+    writePrefixes,
+    userDotDirReal,
+  );
 
   // pass fold (highest priority first): env sets, then manifest.
   final pass = _foldNames([
@@ -766,36 +848,51 @@ List<EnvSetSelection> _dedupeEnvSets(List<EnvSetSelection> envSets) {
 }
 
 /// B10: an env-set PATH item under a write grant may not declare `pass:`
-/// (`inject:` stays allowed). The check refuses when the as-typed path OR
-/// the realpath lies under a write grant (either spelling) — a symlink out
-/// of the grant is refused. The user env/ dir (envDir origin) is trusted.
+/// (`inject:` stays allowed). The user env/ dir (envDir origin) is trusted
+/// ONLY via its opened realpath (issue #214 P1 mirror): the realpath must
+/// lie inside the user dot-dir and outside every write grant.
 void _refuseSetPassUnderWriteGrant(
   List<EnvSetSelection> sets,
   List<String> writeGrants,
   List<String> writePrefixes,
+  String userDotDirReal,
 ) {
   for (final s in sets) {
-    if (_setPassUnderWriteGrant(s, writeGrants, writePrefixes)) {
-      throw ConfigException(
-        '--use-env ${s.path}: pass: refused — ${s.path} is under a write '
-        'grant of this run; keep the file outside every write grant, e.g. '
-        '~/.cube-sandbox/env/',
-      );
+    final refusal = _setPassRefusal(
+      s,
+      writeGrants,
+      writePrefixes,
+      userDotDirReal,
+    );
+    if (refusal != null) {
+      throw ConfigException('--use-env ${s.path}: pass: refused — $refusal');
     }
   }
 }
 
-/// The B10 predicate: a PATH-origin set declaring `pass:` whose as-typed
-/// path OR realpath lies under a write grant (either spelling).
-bool _setPassUnderWriteGrant(
+/// The B10/P1 refusal reason for a set declaring `pass:`, or null when
+/// the pass may be honored: any origin under a write grant is refused
+/// (either spelling); an envDir-origin set whose OPENED realpath escapes
+/// the user dot-dir is refused too (a symlink out of the dot-dir) — with
+/// empty dot-dir facts the grant check alone decides.
+String? _setPassRefusal(
   EnvSetSelection s,
   List<String> writeGrants,
   List<String> writePrefixes,
+  String userDotDirReal,
 ) {
-  return s.origin == EnvSetOrigin.path &&
-      s.pass.isNotEmpty &&
-      (_isUnderWriteGrant(s.path, writeGrants, writePrefixes) ||
-          _isUnderWriteGrant(s.realPath, writeGrants, writePrefixes));
+  if (s.pass.isEmpty) return null;
+  if (_isUnderAnyWriteGrant(s.path, s.realPath, writeGrants, writePrefixes)) {
+    return '${s.path} is under a write grant of this run; keep the file '
+        'outside every write grant, e.g. ~/.cube-sandbox/env/';
+  }
+  if (s.origin == EnvSetOrigin.envDir &&
+      userDotDirReal.isNotEmpty &&
+      !_isUnderPath(userDotDirReal, s.realPath)) {
+    return '${s.path} opens to ${s.realPath}, outside the trusted '
+        '~/.cube-sandbox/env dot-dir; keep env sets in ~/.cube-sandbox/env/';
+  }
+  return null;
 }
 
 /// First-wins fold of (map, label) inputs: each entry keeps its FIRST
@@ -814,20 +911,20 @@ _FoldedNames _foldNames(List<_FoldInput> inputs) {
   return _FoldedNames(map, sources);
 }
 
-/// services.yaml `env:` overlays (sorted profile order) as fold inputs.
+/// services.yaml `env:` overlays as fold inputs (sorted profile order).
+/// Issue #214 P2: iterate the SELECTED profiles — the same selection the
+/// `.src` stamp folds ([selectServiceProfiles], catalog-shadowed ids
+/// skipped) — so a services.yaml entry shadowed by the built-in catalog
+/// can never inject into the child env.
 List<_FoldInput> _serviceInjectInputs(
   ServiceProfilesDoc? serviceProfiles,
   Set<String> services,
 ) {
   if (serviceProfiles == null) return const [];
-  final inputs = <_FoldInput>[];
-  for (final id in (services.toList()..sort())) {
-    final p = serviceProfiles.services[id];
-    if (p != null && p.env.isNotEmpty) {
-      inputs.add((map: p.env, label: 'services:$id'));
-    }
-  }
-  return inputs;
+  return [
+    for (final p in selectServiceProfiles(serviceProfiles, services))
+      if (p.env.isNotEmpty) (map: p.env, label: 'services:${p.name}'),
+  ];
 }
 
 /// EC3: a pass target and an inject key on one sandbox name, from ANY
