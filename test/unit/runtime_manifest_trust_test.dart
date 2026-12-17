@@ -333,5 +333,34 @@ spec:
         );
       },
     );
+
+    test('a PATH set symlinked out of the grant is refused by its as-typed '
+        'path (E2E-14)', () {
+      // loadEnvSets resolves PATH items against the cwd, so the as-typed
+      // spelling is the ABSOLUTE link path (under the cwd write grant) even
+      // though the OPENED realpath escapes the grant — the as-typed spelling
+      // alone refuses the pass: (the E2E-14 symlink-out shape).
+      expect(
+        () => resolve(
+          manifestSource: null,
+          envSets: [
+            EnvSetSelection(
+              setName: 'link',
+              path: '$proj/link.yaml',
+              realPath: '${tmp.path}/outside/target.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
   });
 }

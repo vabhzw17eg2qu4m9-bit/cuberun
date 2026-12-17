@@ -124,7 +124,9 @@ final class EnvSetSelection {
   /// The set name (the file stem).
   final String setName;
 
-  /// The resolved file path (as typed, `~` expanded).
+  /// The resolved file path: a bare name under `~/.cube-sandbox/env/`, or a
+  /// PATH item resolved against the launcher cwd (absolute as-typed spelling,
+  /// `~` expanded — E2E-14).
   final String path;
 
   /// The realpath of the OPENED env file (trust verdict path, issue #214

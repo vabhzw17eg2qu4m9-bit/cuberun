@@ -352,10 +352,12 @@ _resolveForRun(_Opts opts, String verb) async {
   ).resolve(opts.positional.first, file: opts.file, yaml: yaml);
 
   // Env sets (issue #214): selected per run; the flag unused => the env/
-  // dir is NEVER read (the lazy contract, mirrored from --folders).
+  // dir is NEVER read (the lazy contract, mirrored from --folders). PATH
+  // items resolve against the cwd (E2E-14: the as-typed spelling must be
+  // absolute for the write-grant trust check).
   final envSets = opts.useEnv.isEmpty
       ? const <EnvSetSelection>[]
-      : loadEnvSets(opts.useEnv, home: home);
+      : loadEnvSets(opts.useEnv, home: home, cwd: cwd);
 
   // Service profiles (issue #204): services.yaml is read ONLY when a
   // non-built-in --use-* id is named — built-in-only runs never touch
