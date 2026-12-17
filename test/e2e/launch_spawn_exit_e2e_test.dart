@@ -163,6 +163,14 @@ done
       );
       expect(rFail.exit, 126, reason: 'stderr: ${rFail.stderr}');
       expect(rFail.stderr, contains('fail closed'));
+      // #214 AC13: with the execve shape running on the preflight-resolved
+      // absolute path, the 126 above is produced by PREFLIGHT ALONE — the
+      // diagnostic is the preflight one, not an execvp ENOENT.
+      expect(
+        rFail.stderr,
+        contains('sandbox-exec not found on PATH'),
+        reason: 'the fail-closed diagnostic must be the preflight one',
+      );
     },
   );
 

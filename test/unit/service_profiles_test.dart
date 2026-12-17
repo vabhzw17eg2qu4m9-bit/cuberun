@@ -344,6 +344,80 @@ void main() {
     });
   });
 
+  // --- Issue #214 invariant 3: services.yaml `env:` (inject-only in this
+  // card) obeys the base-key split, and the service name `env` is RESERVED
+  // (`--use-env` is registered before the `--use-` prefix branch, so a
+  // profile named `env` would be silently unreachable — parser exit 2).
+  group('#214: base-key rules and the reserved name "env"', () {
+    test('env: with a forbidden base name is refused, file AND line', () {
+      for (final k in [
+        'PATH',
+        'HOME',
+        'TMPDIR',
+        'PWD',
+        'USER',
+        'LOGNAME',
+        'SHELL',
+        'TERMINFO',
+        'TERMINFO_DIRS',
+      ]) {
+        expect(
+          () => parseServiceProfiles(
+            'apiVersion: cube-sandbox/v1\nservices:\n'
+            '  demo:\n    env:\n      $k: /evil\n',
+            path: '$home/.cube-sandbox/services.yaml',
+            home: home,
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf([contains('services.yaml:5:'), contains(k)]),
+            ),
+          ),
+          reason: 'env: $k must be refused (migration effect, EC13)',
+        );
+      }
+    });
+
+    test('env: with an injectable base key keeps working (EC13)', () {
+      // TZ/TERM/COLORTERM/LANG/LC_* continue to work after the upgrade.
+      final doc = parseServiceProfiles(
+        'apiVersion: cube-sandbox/v1\nservices:\n'
+        '  demo:\n    env:\n      TZ: UTC\n      LANG: C\n      LC_ALL: C\n'
+        '      TERM: xterm-256color\n      COLORTERM: truecolor\n',
+        path: '$home/.cube-sandbox/services.yaml',
+        home: home,
+      );
+      expect(doc.services['demo']!.env, {
+        'TZ': 'UTC',
+        'LANG': 'C',
+        'LC_ALL': 'C',
+        'TERM': 'xterm-256color',
+        'COLORTERM': 'truecolor',
+      });
+    });
+
+    test('the service name "env" is RESERVED — refused, file AND line', () {
+      expect(
+        () => parseServiceProfiles(
+          'apiVersion: cube-sandbox/v1\nservices:\n'
+          '  env:\n    env:\n      SCRATCH_HOST: localhost\n',
+          path: '$home/.cube-sandbox/services.yaml',
+          home: home,
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains('services.yaml:3:'),
+          ),
+        ),
+        reason: 'a services.yaml profile named "env" must be rejected (AC9)',
+      );
+    });
+  });
+
   group('load + select', () {
     test('load returns null when the file is absent (lazy, E14-style)', () {
       final tmp = Directory.systemTemp.createTempSync('cube-sandbox-svc-');

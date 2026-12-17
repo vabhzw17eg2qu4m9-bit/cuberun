@@ -90,7 +90,10 @@ void main() {
     // These literals ARE the regression pins: any change to profile
     // semantics for the same facts turns this red. #140 note: the
     // claude-desktop --no-sandbox argv is NOT a profile input — its
-    // key10 is unchanged by the fix.
+    // key10 is unchanged by the fix. #214 note: the unconditional
+    // dot-dir write-denies (AC14) change every key10 ONCE — the pins
+    // are re-pinned to the new text in the same change (EC15: old
+    // harness-*.sb files stay until `cube-sandbox clean`).
     expect(claude.key10, '3644a240ab');
     expect(claudeDesktop.key10, '32c1ae00af');
     expect(fa.key10, '43ed537405');
@@ -205,6 +208,42 @@ void main() {
           foreignWriteAllows,
           isEmpty,
           reason: 'no write allows outside the rw roots',
+        );
+      });
+
+      test('AC14 (#214): dot-dir write-denies are the LAST write rules', () {
+        // Both dot-dirs, as-typed AND realpath, both spellings — emitted
+        // OUTSIDE the general rule sort so no same-length-or-longer allow
+        // can win (Seatbelt is last-match-wins). The key10 pins above
+        // change ONCE for the whole catalog (the card's AC14 churn).
+        final dotDirs = [
+          '/Users/dev/.cube-sandbox',
+          '/private/Users/dev/.cube-sandbox',
+          '/Users/dev/proj/.cube-sandbox',
+          '/private/Users/dev/proj/.cube-sandbox',
+        ];
+        final lines = text.split('\n');
+        for (final p in dotDirs) {
+          expect(
+            text,
+            contains('(deny file-write* (subpath "$p"))'),
+            reason: 'dot-dir write-deny missing for $p',
+          );
+        }
+        final lastAllowWrite = lines.lastIndexWhere(
+          (l) => l.startsWith('(allow file-write*'),
+        );
+        final firstDotDirDeny = lines.indexWhere(
+          (l) =>
+              l.startsWith('(deny file-write*') &&
+              dotDirs.any((d) => l.contains('"$d"')),
+        );
+        expect(
+          firstDotDirDeny,
+          greaterThan(lastAllowWrite),
+          reason:
+              'the dot-dir denies must come AFTER every write allow '
+              '(emitted outside the sort, as the last write rules)',
         );
       });
 

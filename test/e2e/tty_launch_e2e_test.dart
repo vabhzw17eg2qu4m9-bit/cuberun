@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cube_sandbox/src/preflight.dart' show whichPathIn;
 import 'package:test/test.dart';
 
 import '../helpers/e2e_helpers.dart' as h;
@@ -271,7 +272,23 @@ sleep "\$HOLD"
     final records = File(log).readAsLinesSync();
     expect(records, hasLength(1));
     final j1 = jsonDecode(records[0]) as Map<String, dynamic>;
-    expect(j1['backend'], 'sandbox-exec');
+    // #214 AC13: the spawn-log `backend` records the ABSOLUTE path
+    // preflight resolved (execve does no PATH search) — on a stock host
+    // /usr/bin/sandbox-exec.
+    final backendPath = whichPathIn(
+      'sandbox-exec',
+      Platform.environment['PATH'] ?? '',
+    );
+    expect(
+      backendPath,
+      isNotNull,
+      reason: 'preflight must resolve an absolute backend path',
+    );
+    expect(
+      j1['backend'],
+      backendPath,
+      reason: '#214 AC13: spawn-log backend is the resolved absolute path',
+    );
     expect(j1['mode'], 'inheritStdio');
     expect(
       j1['wait'],

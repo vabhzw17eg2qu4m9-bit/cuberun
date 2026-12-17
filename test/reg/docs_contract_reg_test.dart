@@ -305,4 +305,77 @@ void main() {
       expect(text, contains(t), reason: 'AC9 token missing: $t');
     }
   });
+
+  // --- Issue #214: default-deny env forwarding is documented on EVERY
+  // surface (AC10/UT-5/REG-2). No surface may keep describing env as
+  // inherited; the exec shape is execve-with-envp, not setenv+execvp.
+
+  test(
+    'AGENTS.md generator documents env/, --use-env, default-deny (UT-5)',
+    () {
+      final text = generateAgentsMd();
+      for (final t in [
+        'env/',
+        '--use-env',
+        'default-deny',
+        'pass:',
+        'inject:',
+      ]) {
+        expect(text, contains(t), reason: 'AC10 token missing: $t');
+      }
+    },
+  );
+
+  test('_usage mentions --use-env (cli.dart source pin)', () {
+    final cli = read('lib/src/cli.dart');
+    expect(
+      cli,
+      contains('--use-env'),
+      reason: 'the _usage text must document --use-env (AC10)',
+    );
+  });
+
+  test('README documents default-deny env: pass/inject and --use-env', () {
+    final readme = read('README.md');
+    expect(readme, contains('--use-env'));
+    expect(readme, contains('pass:'));
+    expect(readme, contains('inject:'));
+    expect(
+      readme,
+      contains('~/.cube-sandbox/env'),
+      reason: 'env/ dir documented',
+    );
+  });
+
+  test('docs/config.md documents the env section and the execve shape', () {
+    final config = read('docs/config.md');
+    expect(config, contains('--use-env'));
+    expect(config, contains('pass:'));
+    expect(config, contains('inject:'));
+    expect(
+      config,
+      contains('execve'),
+      reason: 'config.md :294-296 must describe execve-with-envp, not setenv',
+    );
+    expect(
+      config,
+      isNot(contains('setenv')),
+      reason: 'the setenv-before-execvp wording is retired (#214 AC13)',
+    );
+  });
+
+  test('agent skill covers env files and --use-env', () {
+    final skill = read('skills/cube-sandbox-config/SKILL.md');
+    expect(skill, contains('--use-env'));
+    expect(skill, contains('env/'));
+  });
+
+  test('no surface keeps describing the child env as inherited (AC10)', () {
+    // GOAL.md :105 ("the child's env is inherited, never logged") and
+    // :212 ("provider keys arrive via inherited env") are retired.
+    expect(read('GOAL.md'), isNot(contains('env is inherited')));
+    expect(read('GOAL.md'), isNot(contains('inherited env')));
+    expect(read('README.md'), isNot(contains('inherited env')));
+    expect(read('docs/config.md'), isNot(contains('inherited env')));
+  });
 }

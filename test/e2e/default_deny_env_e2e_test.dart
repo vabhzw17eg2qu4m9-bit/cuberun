@@ -1,0 +1,1374 @@
+@Tags(['integration'])
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cube_sandbox/src/preflight.dart' show whichPathIn;
+import 'package:test/test.dart';
+
+import '../helpers/e2e_helpers.dart' as h;
+
+/// Issue #214 end to end: default-deny env forwarding for the confined
+/// child. The card's examples A1–A10 and launches B1–B20 run against
+/// the compiled binary with a fixture HOME/proj; CLI-wiring rows (exit
+/// codes, file:line errors, token shapes) need NO kernel and run on any
+/// host; every row that reads the CHILD's environment runs the real
+/// sandbox-exec and skips LOUDLY when the host denies nested profiles.
+/// Fixture secrets are asserted absent/present in the child `env`
+/// output; part-2 rows (AC7 listing, AC8 stamp) are marked as such.
+void main() {
+  final skipKernel = h.nestedSandboxDeniedReason();
+
+  /// A kernel-boundary test: declared with the loud skip reason baked in.
+  void kernelTest(String name, dynamic Function() body) =>
+      test(name, body, skip: skipKernel);
+
+  late Directory tmp;
+  late String proj;
+  late String home;
+  late String secrets;
+
+  /// Fixture secret values — asserted absent/present in child env output.
+  const anthropicKey = 'fixture-anthropic-214';
+  const workKey = 'fixture-work-214';
+  const githubToken = 'fixture-github-214';
+  const slackToken = 'fixture-slack-214';
+  const fixtureSecrets = [anthropicKey, workKey, githubToken, slackToken];
+
+  // --- fixtures and helpers (declared before setUp uses them).
+
+  String manifest({
+    required String name,
+    String command = '/usr/bin/true',
+    String agentRoot = '~/.demo',
+    String extra = '',
+    String extraWriteBlock = '',
+    String env = '',
+  }) =>
+      '''
+apiVersion: cube-sandbox/v1
+kind: Harness
+metadata:
+  name: $name
+spec:
+  command: $command
+  agentRoot: $agentRoot
+$extraWriteBlock$extra$env''';
+
+  String envFile(String body) => 'apiVersion: cube-sandbox/v1\n$body';
+
+  void profile(
+    String name, {
+    String command = '/usr/bin/true',
+    String agentRoot = '~/.demo',
+    String extra = '',
+    String extraWriteBlock = '',
+    String env = '',
+  }) => File('$home/.cube-sandbox/$name.yaml').writeAsStringSync(
+    manifest(
+      name: name,
+      command: command,
+      agentRoot: agentRoot,
+      extra: extra,
+      extraWriteBlock: extraWriteBlock,
+      env: env,
+    ),
+  );
+
+  /// Launcher environ: the fixture overrides MERGED onto the parent env
+  /// (the e2e helper merges — nothing may rely on unsetting).
+  Map<String, String> launcherEnv() => {
+    ...Platform.environment,
+    'HOME': home,
+    'ANTHROPIC_API_KEY': anthropicKey,
+    'WORK_KEY': workKey,
+    'GITHUB_TOKEN': githubToken,
+    'SLACK_BOT_TOKEN': slackToken,
+    'NEED_VAR': 'fixture-need-214',
+    'CUBE214_EMPTY': '',
+  };
+
+  h.RunOut run(List<String> args, {Map<String, String>? extraEnv}) =>
+      h.launchCubeSandbox(
+        args,
+        cwd: proj,
+        env: {...launcherEnv(), ...?extraEnv},
+      );
+
+  /// The pinned base-set names (AC1 table); host-absent keys are omitted.
+  const baseNames = [
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'PWD',
+    'USER',
+    'LOGNAME',
+    'SHELL',
+    'LANG',
+    'TZ',
+    'TERM',
+    'COLORTERM',
+    'TERMINFO',
+    'TERMINFO_DIRS',
+  ];
+
+  Map<String, String> expectedBase([Map<String, String>? overrides]) {
+    final le = {...launcherEnv(), ...?overrides};
+    final out = <String, String>{};
+    for (final k in baseNames) {
+      final v = le[k];
+      if (v != null) out[k] = v; // EC9: absent => omitted, never synthesized
+    }
+    for (final e in le.entries) {
+      if (e.key.startsWith('LC_')) out[e.key] = e.value;
+    }
+    return out;
+  }
+
+  /// Parses the child's `env` output (KEY=VALUE lines, first '=' splits).
+  Map<String, String> childEnv(String stdout) {
+    final out = <String, String>{};
+    for (final l in const LineSplitter().convert(stdout.trim())) {
+      final i = l.indexOf('=');
+      if (i >= 0) out[l.substring(0, i)] = l.substring(i + 1);
+    }
+    return out;
+  }
+
+  /// Secret-shaped names in the launcher environ (the AC15 heuristic).
+  bool secretShapedDropped() => launcherEnv().keys.any(
+    (k) =>
+        k.contains('KEY') ||
+        k.contains('TOKEN') ||
+        k.contains('SECRET') ||
+        k.contains('PASSWORD') ||
+        k.contains('CREDENTIAL') ||
+        k.endsWith('_PAT') ||
+        k == 'SSH_AUTH_SOCK',
+  );
+
+  /// script(1) needs openpty AND a working command — same guard as the
+  /// tty suite (loud, never silent).
+  String? ptyDeniedReason() {
+    final r = Process.runSync('/usr/bin/script', [
+      '-q',
+      '/dev/null',
+      '/bin/true',
+    ]);
+    if (r.exitCode != 0) {
+      return 'pty probe failed (script openpty or missing command): ${r.stderr}';
+    }
+    return null;
+  }
+
+  /// Runs the compiled binary under script(1) (stdin is a pty => the
+  /// #113 exec shape engages) and collects its stdout.
+  String runUnderPty(List<String> args) {
+    final p = Process.runSync(
+      '/usr/bin/script',
+      ['-q', '/dev/null', h.ensureBinary(), ...args],
+      workingDirectory: proj,
+      environment: launcherEnv(),
+    );
+    expect(p.exitCode, 0, reason: 'pty launch failed: ${p.stderr}');
+    return p.stdout as String;
+  }
+
+  setUp(() {
+    final cacheRoot = Directory('${Directory.current.path}/.cache');
+    if (!cacheRoot.existsSync()) cacheRoot.createSync(recursive: true);
+    tmp = cacheRoot.createTempSync('cube-sandbox-214-');
+    proj = '${tmp.path}/proj';
+    home = '${tmp.path}/home';
+    secrets = '${tmp.path}/secrets';
+    Directory('$proj/.cube-sandbox').createSync(recursive: true);
+    Directory('$home/.cube-sandbox/env').createSync(recursive: true);
+    Directory(secrets).createSync(recursive: true);
+
+    // A1 — profile with no spec.env.
+    profile('demo', command: '/usr/bin/true');
+    // A2 — pass map (rename + identity) + inject.
+    profile(
+      'keyed',
+      env: '''
+  env:
+    pass:
+      API_KEY: ANTHROPIC_API_KEY
+      GITHUB_TOKEN: GITHUB_TOKEN
+    inject:
+      SCRATCH_HOST: localhost
+''',
+    );
+    // A3 — shorthand list; CUBE214_ABSENT_KEY is NOT set on the host.
+    profile(
+      'short',
+      env: '  env:\n    pass: [GITHUB_TOKEN, CUBE214_ABSENT_KEY]\n',
+    );
+    // A3/D4 — a host variable set to the empty string.
+    profile('emptyvar', env: '  env:\n    pass: [CUBE214_EMPTY]\n');
+    // A8 — one host variable under two sandbox names in one file (allowed).
+    profile(
+      'dual',
+      env: '''
+  env:
+    pass:
+      API_KEY: ANTHROPIC_API_KEY
+      ANTHROPIC_API_KEY: ANTHROPIC_API_KEY
+''',
+    );
+    // A9 — user profile with agentRootEnv.
+    profile(
+      'myagent',
+      extra: '  agentRootEnv: CUBE214_AGENT_DIR\n',
+      agentRoot: '~/.myagent',
+    );
+    // A7 — inject of a forbidden base key.
+    profile('badhome', env: '  env:\n    inject:\n      HOME: /tmp/x\n');
+    // B9 — project profile WITH pass: (refused).
+    File('$proj/.cube-sandbox/team.yaml').writeAsStringSync(
+      manifest(
+        name: 'team',
+        env: '  env:\n    pass:\n      API_KEY: ANTHROPIC_API_KEY\n',
+      ),
+    );
+    // B10 — env file under a write grant, with pass:.
+    File(
+      '$proj/proj-env.yaml',
+    ).writeAsStringSync(envFile('pass:\n  API_KEY: ANTHROPIC_API_KEY\n'));
+    // B10 — the same position with inject only (works).
+    File(
+      '$proj/proj-inject.yaml',
+    ).writeAsStringSync(envFile('inject:\n  SCRATCH_HOST: localhost\n'));
+    // A5 — env file by path, outside every write grant.
+    File(
+      '$secrets/slack.yaml',
+    ).writeAsStringSync(envFile('pass:\n  SLACK_BOT_TOKEN: SLACK_BOT_TOKEN\n'));
+    // A4 — env sets by name.
+    File('$home/.cube-sandbox/env/anthropic.yaml').writeAsStringSync(
+      envFile('''
+description: Anthropic key
+pass:
+  API_KEY: ANTHROPIC_API_KEY
+inject:
+  SCRATCH_HOST: localhost
+'''),
+    );
+    File(
+      '$home/.cube-sandbox/env/github.yaml',
+    ).writeAsStringSync(envFile('pass:\n  GITHUB_TOKEN: GITHUB_TOKEN\n'));
+    File(
+      '$home/.cube-sandbox/env/work.yaml',
+    ).writeAsStringSync(envFile('pass:\n  API_KEY: WORK_KEY\n'));
+    File(
+      '$home/.cube-sandbox/env/ghost.yaml',
+    ).writeAsStringSync(envFile('pass:\n  API_KEY: CUBE214_ABSENT_KEY\n'));
+    // B15 — pass target ⊗ inject key on one sandbox name.
+    File(
+      '$home/.cube-sandbox/env/clash.yaml',
+    ).writeAsStringSync(envFile('inject:\n  API_KEY: x\n'));
+    // B16 — duplicate key at line 5.
+    File('$home/.cube-sandbox/env/dup.yaml').writeAsStringSync('''
+apiVersion: cube-sandbox/v1
+description: duplicate
+pass:
+  API_KEY: ANTHROPIC_API_KEY
+  API_KEY: WORK_KEY
+''');
+    // B17c — a second file with the set name "work".
+    File(
+      '$secrets/work.yaml',
+    ).writeAsStringSync(envFile('pass:\n  WORK_KEY: WORK_KEY\n'));
+    // A6 — services.yaml with an inject-only profile.
+    File('$home/.cube-sandbox/services.yaml').writeAsStringSync('''
+apiVersion: cube-sandbox/v1
+services:
+  scratch:
+    write: [~/work/scratch]
+    env:
+      SCRATCH_HOST: localhost
+''');
+    // B11 — a manifest with pass: piped through stdin.
+    File('$proj/pass-stdin.yaml').writeAsStringSync(
+      manifest(
+        name: 'stdinprof',
+        env: '  env:\n    pass:\n      API_KEY: ANTHROPIC_API_KEY\n',
+      ),
+    );
+  });
+
+  tearDown(() => tmp.deleteSync(recursive: true));
+
+  // -------------------------------------------------------------------------
+  // CLI wiring — exit codes and messages need NO kernel (resolve/parse
+  // errors fire before preflight).
+  // -------------------------------------------------------------------------
+
+  group('CLI wiring (no kernel)', () {
+    test('B9: project profile with pass: is refused, naming the file', () {
+      final r = run(['launch', 'team', '--', 'env']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('$proj/.cube-sandbox/team.yaml'));
+      expect(r.stderr, contains('pass'));
+    });
+
+    test('B10: --use-env path under a write grant with pass: is refused', () {
+      final r = run([
+        'launch',
+        '--use-env',
+        './proj-env.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('proj-env.yaml'));
+      expect(r.stderr, contains('pass'));
+    });
+
+    test('B16: duplicate key in an env file names file AND line', () {
+      final r = run(['launch', '--use-env', 'dup', 'demo', '--', 'env']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(
+        r.stderr,
+        contains('dup.yaml:5:'),
+        reason: 'line of the duplicate',
+      );
+      expect(r.stderr, contains('invalid yaml'));
+    });
+
+    test('B17a: unknown set name is exit 2 naming the argument and path', () {
+      final r = run(['launch', '--use-env', 'nosuch', 'demo']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('nosuch'));
+      expect(r.stderr, contains('$home/.cube-sandbox/env/nosuch.yaml'));
+    });
+
+    test('B17b: malformed item is exit 64 (usage)', () {
+      for (final token in ['anthropic,,github', 'anthropic,']) {
+        final r = run(['launch', '--use-env', token, 'demo']);
+        expect(r.exit, 64, reason: 'token "$token": ${r.stderr}');
+        expect(r.stderr, contains('malformed'));
+      }
+    });
+
+    test('B17c: two files with one set name are exit 2 naming both', () {
+      final r = run(['launch', '--use-env', 'work,$secrets/work.yaml', 'demo']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('work'));
+      expect(r.stderr, contains('$home/.cube-sandbox/env/work.yaml'));
+      expect(r.stderr, contains('$secrets/work.yaml'));
+    });
+
+    test('B20: init rejects --use-env', () {
+      final r = run(['init', '--use-env', 'anthropic']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('init: no arguments expected'));
+    });
+
+    test('B7: a path token after the flag value is the positional profile', () {
+      final r = run([
+        'launch',
+        '--use-env',
+        'anthropic',
+        '../secrets/slack.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('../secrets/slack.yaml'));
+      expect(r.stderr, contains('not found'));
+    });
+
+    test('A7: inject of a forbidden base key is exit 2 naming the file', () {
+      final r = run(['launch', 'badhome', '--', 'env']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('badhome.yaml'));
+      expect(r.stderr, contains('HOME'));
+    });
+
+    test('B15: pass target ⊗ inject key on one sandbox name is exit 2', () {
+      final r = run(['launch', '--use-env', 'clash', 'keyed', '--', 'env']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('API_KEY'));
+      expect(r.stderr, contains('keyed.yaml'));
+      expect(r.stderr, contains('clash.yaml'));
+    });
+
+    test('the services.yaml profile name "env" is RESERVED (exit 2, line)', () {
+      File('$home/.cube-sandbox/services.yaml').writeAsStringSync('''
+apiVersion: cube-sandbox/v1
+services:
+  env:
+    env:
+      SCRATCH_HOST: localhost
+''');
+      final r = run([
+        'launch',
+        '--use-env',
+        'anthropic',
+        '--use-scratch',
+        'demo',
+      ]);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('services.yaml:3:'));
+    });
+
+    test('agentRootEnv name is reserved: pass targeting it is exit 2', () {
+      profile(
+        'reserved',
+        extra: '  agentRootEnv: CUBE214_AGENT_DIR\n',
+        env: '  env:\n    pass:\n      CUBE214_AGENT_DIR: SOMETHING\n',
+      );
+      final r = run(['launch', 'reserved', '--', 'env']);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('CUBE214_AGENT_DIR'));
+    });
+
+    test('B11: piped stdin manifest with pass: is exit 2 (not a terminal)', () {
+      final exe = h.ensureBinary();
+      final r = Process.runSync(
+        '/bin/sh',
+        [
+          '-c',
+          'cat "\$1" | "\$2" launch --yaml - stdinprof -- env',
+          'sh',
+          '$proj/pass-stdin.yaml',
+          exe,
+        ],
+        workingDirectory: proj,
+        environment: launcherEnv(),
+      );
+      expect(r.exitCode, 2, reason: '${r.stderr}');
+      expect(r.stderr as String, contains('stdin is not a terminal'));
+    });
+
+    test('part 1: show/sbpl/probe parse and resolve --use-env identically', () {
+      final showBad = run(['show', 'keyed', '--use-env', 'nosuch']);
+      expect(showBad.exit, 2, reason: showBad.stderr);
+      expect(showBad.stderr, contains('nosuch'));
+
+      final sbpl = run(['sbpl', 'keyed', '--use-env', 'github']);
+      expect(sbpl.exit, 0, reason: sbpl.stderr);
+      expect(sbpl.stdout, startsWith('(version 1)'));
+
+      final probeBad = run(['probe', 'keyed', '--use-env', 'nosuch']);
+      expect(probeBad.exit, 2, reason: probeBad.stderr);
+      expect(probeBad.stderr, contains('nosuch'));
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Child environment — real sandbox-exec; loud skip without a kernel.
+  // -------------------------------------------------------------------------
+
+  group('child env (kernel)', () {
+    kernelTest(
+      'B1/A1/AC1: no spec.env => EXACTLY the base set + the warning',
+      () {
+        final r = run(['launch', '--wait', 'demo', '--', 'env']);
+        expect(r.exit, 0, reason: r.stderr);
+        expect(
+          childEnv(r.stdout),
+          expectedBase(),
+          reason: 'child env == base set present on the host, nothing else',
+        );
+        // B1 migration warning: secret-shaped names, sorted, names only.
+        expect(r.stderr, contains('not passed to the sandbox'));
+        expect(r.stderr, contains('--use-env'));
+        for (final s in fixtureSecrets) {
+          expect(r.stderr, isNot(contains(s)), reason: 'values never printed');
+        }
+        expect(r.stderr, contains('ANTHROPIC_API_KEY'));
+        expect(r.stderr, contains('GITHUB_TOKEN'));
+        expect(r.stderr, contains('SLACK_BOT_TOKEN'));
+        expect(r.stderr, contains('WORK_KEY'));
+      },
+    );
+
+    kernelTest(
+      'A2/B2: pass map + inject reach the child; HOST spelling absent',
+      () {
+        final r = run(['launch', '--wait', 'keyed', '--', 'env']);
+        expect(r.exit, 0, reason: r.stderr);
+        final env = childEnv(r.stdout);
+        expect(env, {
+          ...expectedBase(),
+          'API_KEY': anthropicKey,
+          'GITHUB_TOKEN': githubToken,
+          'SCRATCH_HOST': 'localhost',
+        });
+        expect(
+          env.containsKey('ANTHROPIC_API_KEY'),
+          isFalse,
+          reason: 'the HOST name is absent unless separately mapped (AC2)',
+        );
+        expect(
+          r.stderr,
+          isNot(contains('not passed to the sandbox')),
+          reason: 'B1 warning only when NO pass: entry exists',
+        );
+      },
+    );
+
+    kernelTest('A3/EC1: absent host var does not exist in the child '
+        '(printenv exits 1)', () {
+      final r = run(['launch', '--wait', 'short', '--', 'env']);
+      expect(r.exit, 0, reason: r.stderr);
+      final env = childEnv(r.stdout);
+      expect(env['GITHUB_TOKEN'], githubToken);
+      expect(
+        env.containsKey('CUBE214_ABSENT_KEY'),
+        isFalse,
+        reason: 'absent host var => the name does not exist (D4)',
+      );
+      final pe = run([
+        'launch',
+        '--wait',
+        'short',
+        '--',
+        'printenv',
+        'CUBE214_ABSENT_KEY',
+      ]);
+      expect(
+        pe.exit,
+        1,
+        reason: 'printenv of an absent name exits 1, never empty',
+      );
+    });
+
+    kernelTest('EC1: a host var set to "" is forwarded as empty', () {
+      final r = run(['launch', '--wait', 'emptyvar', '--', 'env']);
+      expect(r.exit, 0, reason: r.stderr);
+      final env = childEnv(r.stdout);
+      expect(env.containsKey('CUBE214_EMPTY'), isTrue);
+      expect(env['CUBE214_EMPTY'], '');
+    });
+
+    kernelTest(
+      'B2: --use-env anthropic (set name) layers over the profile',
+      () {
+        final r = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'anthropic',
+          'demo',
+          '--',
+          'env',
+        ]);
+        expect(r.exit, 0, reason: r.stderr);
+        expect(childEnv(r.stdout), {
+          ...expectedBase(),
+          'API_KEY': anthropicKey,
+          'SCRATCH_HOST': 'localhost',
+        });
+      },
+    );
+
+    kernelTest('B3/B4: comma list and repeated flag are identical', () {
+      final comma = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic,github',
+        'demo',
+        '--',
+        'env',
+      ]);
+      final repeated = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic',
+        '--use-env',
+        'github',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(comma.exit, 0, reason: comma.stderr);
+      expect(repeated.exit, 0, reason: repeated.stderr);
+      expect(childEnv(comma.stdout), childEnv(repeated.stdout));
+      expect(childEnv(comma.stdout), {
+        ...expectedBase(),
+        'API_KEY': anthropicKey,
+        'SCRATCH_HOST': 'localhost',
+        'GITHUB_TOKEN': githubToken,
+      });
+    });
+
+    kernelTest('EC7: a broken UNRELATED file in env/ never stops a launch', () {
+      File(
+        '$home/.cube-sandbox/env/broken.yaml',
+      ).writeAsStringSync('not yaml: [');
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'github',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 0, reason: 'lazy contract: ${r.stderr}');
+      expect(childEnv(r.stdout), {
+        ...expectedBase(),
+        'GITHUB_TOKEN': githubToken,
+      });
+    });
+
+    kernelTest('B5/B6: env file by path (and mixed with a set name)', () {
+      final path = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        '../secrets/slack.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(path.exit, 0, reason: path.stderr);
+      expect(childEnv(path.stdout)['SLACK_BOT_TOKEN'], slackToken);
+
+      final mixed = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic,../secrets/slack.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(mixed.exit, 0, reason: mixed.stderr);
+      expect(childEnv(mixed.stdout), {
+        ...expectedBase(),
+        'API_KEY': anthropicKey,
+        'SCRATCH_HOST': 'localhost',
+        'SLACK_BOT_TOKEN': slackToken,
+      });
+    });
+
+    kernelTest(
+      'B12: the env set BEATS the profile pass for one sandbox name',
+      () {
+        final r = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'work',
+          'keyed',
+          '--',
+          'env',
+        ]);
+        expect(r.exit, 0, reason: r.stderr);
+        final env = childEnv(r.stdout);
+        expect(
+          env['API_KEY'],
+          workKey,
+          reason: 'env set wins over the profile',
+        );
+        expect(env['GITHUB_TOKEN'], githubToken);
+        expect(env['SCRATCH_HOST'], 'localhost');
+      },
+    );
+
+    kernelTest(
+      'B13: the winner is FINAL — absent host var does not fall back',
+      () {
+        final r = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'ghost',
+          'keyed',
+          '--',
+          'env',
+        ]);
+        expect(r.exit, 0, reason: r.stderr);
+        final env = childEnv(r.stdout);
+        expect(
+          env.containsKey('API_KEY'),
+          isFalse,
+          reason:
+              'ghost maps API_KEY <- CUBE214_ABSENT_KEY (absent): no such '
+              'name, the profile mapping does NOT fill in (D3)',
+        );
+        expect(env['GITHUB_TOKEN'], githubToken);
+        expect(env['SCRATCH_HOST'], 'localhost');
+      },
+    );
+
+    kernelTest(
+      'B14/EC10: argument order never matters (sorted set-name order)',
+      () {
+        final a = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'work,anthropic',
+          'demo',
+          '--',
+          'env',
+        ]);
+        final b = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'anthropic,work',
+          'demo',
+          '--',
+          'env',
+        ]);
+        expect(a.exit, 0, reason: a.stderr);
+        expect(b.exit, 0, reason: b.stderr);
+        expect(childEnv(a.stdout), childEnv(b.stdout));
+        expect(
+          childEnv(a.stdout)['API_KEY'],
+          anthropicKey,
+          reason: 'anthropic sorts before work — earliest set wins',
+        );
+        expect(childEnv(a.stdout)['SCRATCH_HOST'], 'localhost');
+      },
+    );
+
+    kernelTest('A8: one host name under two sandbox names is a union', () {
+      final r = run(['launch', '--wait', 'dual', '--', 'env']);
+      expect(r.exit, 0, reason: r.stderr);
+      final env = childEnv(r.stdout);
+      expect(env['API_KEY'], anthropicKey);
+      expect(env['ANTHROPIC_API_KEY'], anthropicKey);
+    });
+
+    kernelTest('A6: services.yaml env (inject only) reaches the child', () {
+      final r = run(['launch', '--wait', '--use-scratch', 'demo', '--', 'env']);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(childEnv(r.stdout), {
+        ...expectedBase(),
+        'SCRATCH_HOST': 'localhost',
+      });
+    });
+
+    kernelTest(
+      'A9: agentRootEnv auto-pass (trusted profile), unset and set',
+      () {
+        final unset = run(['launch', '--wait', 'myagent', '--', 'env']);
+        expect(unset.exit, 0, reason: unset.stderr);
+        expect(
+          childEnv(unset.stdout),
+          expectedBase(),
+          reason: 'variable unset => the child has EXACTLY the base set',
+        );
+
+        final alt = '${tmp.path}/alt-agent-dir';
+        Directory(alt).createSync();
+        final set = run(
+          ['launch', '--wait', 'myagent', '--', 'env'],
+          extraEnv: {'CUBE214_AGENT_DIR': alt},
+        );
+        expect(set.exit, 0, reason: set.stderr);
+        expect(childEnv(set.stdout), {
+          ...expectedBase(),
+          'CUBE214_AGENT_DIR': alt,
+        }, reason: 'the auto-passed variable rides with the base set only');
+      },
+    );
+
+    kernelTest('A9/E2E-10: the granted root follows the override (the same '
+        'root the harness sees)', () {
+      final alt = '${tmp.path}/alt-grant';
+      Directory(alt).createSync();
+      final marker = '$alt/marker';
+      final r = run(
+        [
+          'launch',
+          '--wait',
+          'myagent',
+          '--',
+          '/bin/sh',
+          '-c',
+          'touch "\$CUBE214_AGENT_DIR/marker"',
+        ],
+        extraEnv: {'CUBE214_AGENT_DIR': alt},
+      );
+      expect(
+        r.exit,
+        0,
+        reason: 'the override root must be the rw grant: ${r.stderr}',
+      );
+      expect(File(marker).existsSync(), isTrue);
+    });
+
+    kernelTest('A10: presets need no private pass — base only; the '
+        'agentRootEnv variable auto-passes', () {
+      final base = run(['launch', '--wait', 'claude', '--', 'env']);
+      expect(base.exit, 0, reason: base.stderr);
+      expect(childEnv(base.stdout), expectedBase());
+
+      final withDir = run(
+        ['launch', '--wait', 'claude', '--', 'env'],
+        extraEnv: {'CLAUDE_CONFIG_DIR': '$home/.claude-work'},
+      );
+      expect(withDir.exit, 0, reason: withDir.stderr);
+      expect(
+        childEnv(withDir.stdout)['CLAUDE_CONFIG_DIR'],
+        '$home/.claude-work',
+      );
+    });
+
+    kernelTest(
+      'B19/AC4/IT-ENV-1: all three shapes give the same child env',
+      () {
+        final wait = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'anthropic',
+          'demo',
+          '--',
+          'env',
+        ]);
+        final spawn = run([
+          'launch',
+          '--use-env',
+          'anthropic',
+          'demo',
+          '--',
+          'env',
+        ]);
+        expect(wait.exit, 0, reason: wait.stderr);
+        expect(spawn.exit, 0, reason: spawn.stderr);
+        final expected = {
+          ...expectedBase(),
+          'API_KEY': anthropicKey,
+          'SCRATCH_HOST': 'localhost',
+        };
+        expect(childEnv(wait.stdout), expected);
+        expect(
+          childEnv(spawn.stdout),
+          expected,
+          reason: 'spawnExit shape: identical child env',
+        );
+
+        // exec shape: stdin is a pty via script(1) — the launcher execs.
+        final ptySkip = ptyDeniedReason();
+        if (ptySkip != null) {
+          print('B19 exec-shape arm skipped: $ptySkip');
+        } else {
+          final execOut = runUnderPty([
+            'launch',
+            '--use-env',
+            'anthropic',
+            'demo',
+            '--',
+            'env',
+          ]);
+          expect(
+            childEnv(execOut),
+            expected,
+            reason: 'exec shape (execve + explicit envp): identical child env',
+          );
+        }
+      },
+    );
+
+    kernelTest('E2E-8/EC5: grandchildren inherit the FILTERED env', () {
+      final dump = '$proj/grandchild-env.txt';
+      File(
+        '$proj/grandchild.sh',
+      ).writeAsStringSync('#!/bin/sh\n/bin/sh -c env > "\$1"\n');
+      Process.runSync('chmod', ['+x', '$proj/grandchild.sh']);
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic',
+        'demo',
+        '--',
+        '/bin/sh',
+        '$proj/grandchild.sh',
+        dump,
+      ]);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(childEnv(File(dump).readAsStringSync()).keys.toSet(), {
+        ...expectedBase().keys,
+        'API_KEY',
+        'SCRATCH_HOST',
+      }, reason: 'the grandchild env equals the confined child env');
+    });
+
+    kernelTest(
+      'E2E-9/EC6: degraded launch — needed variable unpassed exits 3',
+      () {
+        File('$proj/need-var.sh').writeAsStringSync('''
+#!/bin/sh
+if [ -z "\$NEED_VAR" ]; then
+  echo "need-var: NEED_VAR is not set" >&2
+  exit 3
+fi
+exit 0
+''');
+        Process.runSync('chmod', ['+x', '$proj/need-var.sh']);
+        final base = run([
+          'launch',
+          '--wait',
+          'demo',
+          '--',
+          '$proj/need-var.sh',
+        ]);
+        expect(base.exit, 3, reason: 'NEED_VAR is base-deny: ${base.stderr}');
+        File(
+          '$home/.cube-sandbox/env/needvar.yaml',
+        ).writeAsStringSync(envFile('pass:\n  NEED_VAR: NEED_VAR\n'));
+        final passed = run([
+          'launch',
+          '--wait',
+          '--use-env',
+          'needvar',
+          'demo',
+          '--',
+          '$proj/need-var.sh',
+        ]);
+        expect(passed.exit, 0, reason: passed.stderr);
+      },
+    );
+
+    kernelTest('E2E-11/AC13: the spawn-log backend is the ABSOLUTE path', () {
+      final log = '$proj/spawn.jsonl';
+      final r = run(
+        ['launch', '--wait', '--use-env', 'anthropic', 'demo', '--', 'env'],
+        extraEnv: {'CUBE_SANDBOX_SPAWN_LOG': log},
+      );
+      expect(r.exit, 0, reason: r.stderr);
+      final j =
+          jsonDecode(File(log).readAsLinesSync().last) as Map<String, dynamic>;
+      final backendPath = whichPathIn(
+        'sandbox-exec',
+        Platform.environment['PATH'] ?? '',
+      );
+      expect(backendPath, isNotNull);
+      expect(
+        j['backend'],
+        backendPath,
+        reason: 'the spawn-log records the resolved absolute backend path',
+      );
+      expect(j['backend'], startsWith('/'));
+    });
+
+    kernelTest(
+      'E2E-13a: ps eww inside the sandbox fails; no fixture secret',
+      () {
+        // ps is setuid-root and the sandbox blocks setuid execution — the
+        // channel is closed by the kernel, not by us (pinned fact:
+        // "Operation not permitted" even under (allow default)).
+        final r = run([
+          'launch',
+          '--wait',
+          'demo',
+          '--',
+          '/bin/sh',
+          '-c',
+          '/bin/ps eww 1 2>&1; exit 0',
+        ]);
+        expect(r.exit, 0, reason: r.stderr);
+        expect(
+          r.stdout,
+          contains('not permitted'),
+          reason: 'the ps channel is closed by the sandbox: ${r.stdout}',
+        );
+        for (final s in fixtureSecrets) {
+          expect(
+            r.stdout,
+            isNot(contains(s)),
+            reason: 'the ps channel must never reveal a fixture secret',
+          );
+        }
+      },
+    );
+
+    kernelTest('E2E-13b: sysctl(KERN_PROCARGS2) on an ancestor pid reveals '
+        'no secret; own-pid positive control', () {
+      // Dependency: python3 with ctypes that runs inside the sandbox.
+      final probe = Process.runSync('python3', ['-c', 'import ctypes']);
+      if (probe.exitCode != 0) {
+        print(
+          'E2E-13b skipped: python3/ctypes unavailable on this host '
+          '(${probe.stderr})',
+        );
+        return;
+      }
+      final script = '''
+import ctypes, os, sys
+libc = ctypes.CDLL(None)
+def procargs(pid):
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        return b''
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return b''
+    return buf.raw
+ancestor = procargs(os.getppid())
+own = procargs(os.getpid())
+sys.stdout.write('ancestor-has-secret=%s\\n' % (any(x.encode() in ancestor for x in sys.argv[1:5])))
+sys.stdout.write('own-sees-injected=%s\\n' % (b'SCRATCH_HOST' in own))
+''';
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic',
+        'demo',
+        '--',
+        'python3',
+        '-c',
+        script,
+        anthropicKey,
+        workKey,
+        githubToken,
+        slackToken,
+      ]);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(
+        r.stdout,
+        contains('ancestor-has-secret=False'),
+        reason: 'the ancestor environ carries no fixture secret',
+      );
+      expect(
+        r.stdout,
+        contains('own-sees-injected=True'),
+        reason: 'positive control: the sysctl channel works on the OWN pid',
+      );
+    });
+
+    kernelTest(
+      'E2E-15/AC15: no warning when nothing secret-shaped is dropped',
+      () {
+        if (!secretShapedDropped()) {
+          final r = run(['launch', '--wait', 'demo', '--', 'env']);
+          expect(r.exit, 0, reason: r.stderr);
+          expect(r.stderr, isNot(contains('not passed to the sandbox')));
+        } else {
+          print(
+            'E2E-15 negative arm skipped: the launcher environ carries '
+            'secret-shaped names that cannot be unset from a test',
+          );
+        }
+      },
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // E2E-14 (AC14/AC16): trust boundary + SBPL dot-dir write-denies.
+  // -------------------------------------------------------------------------
+
+  group('trust boundary and write-denies (kernel)', () {
+    kernelTest('B10: inject-only env file under a write grant WORKS', () {
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        './proj-inject.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(childEnv(r.stdout), {
+        ...expectedBase(),
+        'SCRATCH_HOST': 'localhost',
+      });
+    });
+
+    kernelTest('E2E-14: confined writes to either dot-dir are EPERM', () {
+      for (final target in [
+        '$proj/.cube-sandbox/x.yaml',
+        '$home/.cube-sandbox/y.yaml',
+      ]) {
+        final r = run([
+          'launch',
+          '--wait',
+          'demo',
+          '--',
+          '/bin/sh',
+          '-c',
+          'echo evil > "\$1"',
+          'sh',
+          target,
+        ]);
+        expect(r.exit, isNot(0), reason: 'write to $target must fail');
+        expect(
+          File(target).existsSync(),
+          isFalse,
+          reason: '$target must not exist after the denied write',
+        );
+      }
+    });
+
+    kernelTest(
+      'E2E-14: the deny holds under a parent grant (extraWrite: ~)',
+      () {
+        profile('homegrant', extraWriteBlock: '  extraWrite:\n    - "~"\n');
+        for (final target in [
+          '$proj/.cube-sandbox/x.yaml',
+          '$home/.cube-sandbox/y.yaml',
+        ]) {
+          final r = run([
+            'launch',
+            '--wait',
+            'homegrant',
+            '--',
+            '/bin/sh',
+            '-c',
+            'echo evil > "\$1"',
+            'sh',
+            target,
+          ]);
+          expect(
+            r.exit,
+            isNot(0),
+            reason: 'write to $target must fail under ~ grant',
+          );
+        }
+      },
+    );
+
+    kernelTest(
+      'E2E-14: a same-length grant on ~/.cube-sandbox still denies',
+      () {
+        profile(
+          'samelength',
+          extraWriteBlock: '  extraWrite:\n    - ~/.cube-sandbox\n',
+        );
+        final r = run([
+          'launch',
+          '--wait',
+          'samelength',
+          '--',
+          '/bin/sh',
+          '-c',
+          'echo evil > "\$1"',
+          'sh',
+          '$home/.cube-sandbox/y.yaml',
+        ]);
+        expect(r.exit, isNot(0));
+      },
+    );
+
+    kernelTest('E2E-14: a deeper grant on ~/.cube-sandbox/env still denies '
+        'the parent dot-dir', () {
+      profile(
+        'deeper',
+        extraWriteBlock: '  extraWrite:\n    - ~/.cube-sandbox/env\n',
+      );
+      final r = run([
+        'launch',
+        '--wait',
+        'deeper',
+        '--',
+        '/bin/sh',
+        '-c',
+        'echo evil > "\$1"',
+        'sh',
+        '$home/.cube-sandbox/y.yaml',
+      ]);
+      expect(r.exit, isNot(0));
+    });
+
+    kernelTest('E2E-14: symlink dot-dir swap under ~ grant is EPERM '
+        '(as-typed rule)', () {
+      // Replace ~/.cube-sandbox with a symlink to a real dir; rm of the
+      // link and mkdir in its place must fail; writes through the
+      // realpath must fail too.
+      final real = '${tmp.path}/realdot';
+      Directory(real).createSync();
+      Directory('$home/.cube-sandbox').deleteSync(recursive: true);
+      Link('$home/.cube-sandbox').createSync(real);
+      profile('symgrant', extraWriteBlock: '  extraWrite:\n    - "~"\n');
+      final rm = run([
+        'launch',
+        '--wait',
+        'symgrant',
+        '--',
+        '/bin/sh',
+        '-c',
+        'rm "\$1"',
+        'sh',
+        '$home/.cube-sandbox',
+      ]);
+      expect(rm.exit, isNot(0), reason: 'rm of the as-typed symlink must fail');
+      final mkdir = run([
+        'launch',
+        '--wait',
+        'symgrant',
+        '--',
+        '/bin/sh',
+        '-c',
+        'mkdir "\$1"',
+        'sh',
+        '$home/.cube-sandbox',
+      ]);
+      expect(mkdir.exit, isNot(0), reason: 'mkdir in the link place must fail');
+      final through = run([
+        'launch',
+        '--wait',
+        'symgrant',
+        '--',
+        '/bin/sh',
+        '-c',
+        'echo evil > "\$1"',
+        'sh',
+        '$real/z.yaml',
+      ]);
+      expect(
+        through.exit,
+        isNot(0),
+        reason: 'write through the realpath must fail',
+      );
+    });
+
+    kernelTest('E2E-14: a MISSING dot-dir still gets the as-typed deny '
+        '(mkdir EPERM)', () {
+      Directory('$home/.cube-sandbox').deleteSync(recursive: true);
+      final r = run([
+        'launch',
+        '--wait',
+        'fa',
+        '--',
+        '/bin/sh',
+        '-c',
+        'mkdir "\$1"',
+        'sh',
+        '$home/.cube-sandbox',
+      ]);
+      expect(
+        r.exit,
+        isNot(0),
+        reason: 'the child cannot create the denied dir',
+      );
+    });
+
+    kernelTest('E2E-14: SYMLINK env file pointing out of the grant with '
+        'pass: is refused (as-typed AND realpath)', () {
+      Link('$proj/env-symlink.yaml').createSync('$secrets/slack.yaml');
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        './env-symlink.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 2, reason: r.stderr);
+      expect(r.stderr, contains('env-symlink.yaml'));
+      expect(
+        r.stderr,
+        contains('pass'),
+        reason:
+            'the refusal must name pass:/the write grant, not a profile miss',
+      );
+    });
+
+    kernelTest('AC16 smoke: an out-of-grant env file by path is honored and '
+        'its bytes are the ones parsed', () {
+      File('$secrets/swap.yaml').writeAsStringSync(
+        envFile('pass:\n  SLACK_BOT_TOKEN: SLACK_BOT_TOKEN\n'),
+      );
+      final r = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        '$secrets/swap.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(childEnv(r.stdout)['SLACK_BOT_TOKEN'], slackToken);
+      // The next launch re-resolves: the edited file's bytes are parsed.
+      File(
+        '$secrets/swap.yaml',
+      ).writeAsStringSync(envFile('pass:\n  API_KEY: ANTHROPIC_API_KEY\n'));
+      final r2 = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        '$secrets/swap.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(r2.exit, 0, reason: r2.stderr);
+      expect(
+        childEnv(r2.stdout)['API_KEY'],
+        anthropicKey,
+        reason: 'the opened bytes are the ones parsed',
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Part 2 — visibility (AC7/AC8). Pinned here so the surface is
+  // covered; red until the visibility part lands.
+  // -------------------------------------------------------------------------
+
+  group('part 2: visibility (AC7/AC8)', () {
+    test('B18/AC7: show lists resolved keys with sources; names only', () {
+      final r = run(['show', 'keyed', '--use-env', 'ghost,github']);
+      expect(r.exit, 0, reason: r.stderr);
+      final all = r.stdout + r.stderr;
+      for (final t in [
+        'absent',
+        'API_KEY',
+        'CUBE214_ABSENT_KEY',
+        'GITHUB_TOKEN',
+        'SCRATCH_HOST',
+      ]) {
+        expect(all, contains(t), reason: 'AC7 listing token missing: $t');
+      }
+      for (final s in fixtureSecrets) {
+        expect(all, isNot(contains(s)), reason: 'no value ever appears (AC7)');
+      }
+    });
+
+    test('B18/AC7: sbpl stdout stays the profile text; listing on stderr', () {
+      final r = run(['sbpl', 'keyed', '--use-env', 'ghost,github']);
+      expect(r.exit, 0, reason: r.stderr);
+      expect(r.stdout, startsWith('(version 1)'));
+      expect(
+        r.stdout,
+        isNot(contains('absent')),
+        reason: 'the listing rides stderr, stdout is the profile text',
+      );
+      expect(r.stderr, contains('absent'));
+    });
+
+    kernelTest('AC8: the .src stamp records env KEY names and selections, '
+        'never values', () {
+      run(['launch', '--wait', '--use-env', 'anthropic', 'demo', '--', 'env']);
+      final cache = Directory('$proj/.cube-sandbox/cache');
+      final srcs = cache
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.src'))
+          .toList();
+      expect(srcs, isNotEmpty, reason: 'a .src provenance stamp exists');
+      final text = srcs.map((f) => f.readAsStringSync()).join('\n');
+      for (final s in fixtureSecrets) {
+        expect(
+          text,
+          isNot(contains(s)),
+          reason: 'values never enter the stamp',
+        );
+      }
+      expect(
+        text,
+        contains('anthropic'),
+        reason: 'the selected set name is recorded (AC8)',
+      );
+    });
+  });
+}
