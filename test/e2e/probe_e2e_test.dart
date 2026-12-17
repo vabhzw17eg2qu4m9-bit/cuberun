@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:cube_sandbox/src/harness_manifest.dart';
+import 'package:cube_sandbox/src/preflight.dart' show whichPathIn;
 import 'package:cube_sandbox/src/runtime.dart';
 import 'package:cube_sandbox/src/probe.dart';
 import 'package:cube_sandbox/src/sbpl.dart';
@@ -19,6 +20,20 @@ import '../helpers/e2e_helpers.dart' as h;
 /// of $HOME still denied.
 void main() {
   final hostGuard = h.nestedSandboxDeniedReason();
+
+  /// The ABSOLUTE backend path preflight resolves (issue #214 AC13) — the
+  /// probe children are confined launches on this path, never a bare name.
+  String backendPath() =>
+      whichPathIn('sandbox-exec', Platform.environment['PATH'] ?? '') ??
+      '/usr/bin/sandbox-exec';
+
+  /// The filtered child env the probe's confined children receive (issue
+  /// #214 AC12): a base set, never the launcher's whole environ.
+  Map<String, String> probeEnv(String home, String tmpDir) => {
+    'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+    'HOME': home,
+    'TMPDIR': tmpDir,
+  };
 
   /// Probe fixture runtime. [projDir], [home] and [tmpDir] must be DISJOINT
   /// realpath'd subtrees: the probe plants denial targets under [home], and
@@ -53,6 +68,8 @@ void main() {
         runtime: rt,
         profilePath: path,
         home: home,
+        backend: backendPath(),
+        environment: probeEnv(home, _sub(root, 'tmp').path),
       );
       expect(
         report.checks.map((c) => '${c.ok ? 'ok' : 'FAIL'} ${c.name} ${c.info}'),
@@ -87,6 +104,8 @@ void main() {
         runtime: rt,
         profilePath: badPath,
         home: home,
+        backend: backendPath(),
+        environment: probeEnv(home, _sub(root, 'tmp').path),
       );
       expect(
         report.allPassed,

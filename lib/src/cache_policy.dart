@@ -21,11 +21,46 @@ import 'dart:io' as io;
 import 'package:crypto/crypto.dart' show sha256;
 
 import 'resolver.dart';
+import 'runtime.dart' show EnvSetSelection;
 import 'sbpl.dart';
 import 'stage.dart';
 
 /// Provenance of a resolved source: content fingerprint + human detail.
 typedef SourceStamp = ({String fp, String detail});
+
+/// The dedicated ENV-STAMP component (issue #214 AC8): records the pass/inject
+/// KEY names, the winning mapping per pass name (SANDBOX <- HOST NAME), and
+/// the selected env set NAMES + FILE paths. VALUES never appear — the stamp
+/// stays secret-free (the byte-scan contract). Deterministic text; empty when
+/// there is no env. Folded into the `.src` stamp via [sourceStamp] so cache
+/// loudness stays truthful when the env selection changes under the same
+/// key10 (env never touches the text, so key10 never depends on it).
+String envStamp({
+  Map<String, String> pass = const {},
+  Map<String, String> inject = const {},
+  List<EnvSetSelection> sets = const [],
+}) {
+  if (pass.isEmpty && inject.isEmpty && sets.isEmpty) return '';
+  final parts = <String>[];
+  final passNames = pass.keys.toList()..sort();
+  if (passNames.isNotEmpty) {
+    parts.add(
+      'pass=[${[for (final k in passNames) '$k<-${pass[k]}'].join(',')}]',
+    );
+  }
+  final injectNames = inject.keys.toList()..sort();
+  if (injectNames.isNotEmpty) {
+    // KEYS only — never the injected values.
+    parts.add('inject=[${injectNames.join(',')}]');
+  }
+  if (sets.isNotEmpty) {
+    final sorted = [...sets]..sort((a, b) => a.setName.compareTo(b.setName));
+    parts.add(
+      'sets=[${[for (final s in sorted) '${s.setName}:${s.path}'].join(',')}]',
+    );
+  }
+  return parts.join('; ');
+}
 
 /// Fingerprints the RESOLVED SOURCE (label, path, raw manifest text) plus
 /// the selected folder groups ([folderStamp], issue #101) and the
@@ -37,6 +72,7 @@ SourceStamp sourceStamp(
   ResolvedHarness resolved, {
   String? folderStamp,
   String? serviceStamp,
+  String? envStamp,
 }) {
   final label = resolved.source.label;
   final path = resolved.path ?? '-';
@@ -45,12 +81,16 @@ SourceStamp sourceStamp(
         utf8.encode(
           '$label\n$path\n${resolved.sourceText ?? ''}'
           '${folderStamp == null ? '' : '\n$folderStamp'}'
-          '${serviceStamp == null ? '' : '\n$serviceStamp'}',
+          '${serviceStamp == null ? '' : '\n$serviceStamp'}'
+          '${envStamp == null ? '' : '\n$envStamp'}',
         ),
       )
       .toString();
   final detail = resolved.path == null ? label : '$label (${resolved.path})';
-  return (fp: fp, detail: [detail, ?folderStamp, ?serviceStamp].join('; '));
+  return (
+    fp: fp,
+    detail: [detail, ?folderStamp, ?serviceStamp, ?envStamp].join('; '),
+  );
 }
 
 /// Sidecar holding a staged profile's provenance stamp.
@@ -95,11 +135,13 @@ SourceStamp? stageWithProvenance({
   required ResolvedHarness resolved,
   String? folderStamp,
   String? serviceStamp,
+  String? envStamp,
 }) {
   final stamp = sourceStamp(
     resolved,
     folderStamp: folderStamp,
     serviceStamp: serviceStamp,
+    envStamp: envStamp,
   );
   final previous = readSourceStamp(cacheDir, profile.key10);
   stageProfile(cacheDir: cacheDir, text: profile.text, key10: profile.key10);

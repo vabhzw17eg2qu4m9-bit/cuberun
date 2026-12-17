@@ -15,6 +15,7 @@ import 'dart:io' as io;
 import 'package:yaml/yaml.dart';
 
 import 'exceptions.dart';
+import 'env_grammar.dart';
 import 'paths.dart';
 
 /// The single user-level services file (lexical spelling).
@@ -22,9 +23,6 @@ const String kServiceProfilesPath = '~/.cube-sandbox/services.yaml';
 
 /// Service-name charset, mirroring the folder-group discipline.
 final RegExp _serviceName = RegExp(r'^[a-z0-9][a-z0-9-]*$');
-
-/// Env-var name discipline (the injected key must be a legal identifier).
-final RegExp _envName = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 
 /// One named profile: tilde-expanded absolute grant paths per direction
 /// plus the env overlay injected into the confined command.
@@ -151,9 +149,18 @@ Map<String, ServiceProfile> _parseServices(
   return services;
 }
 
-/// The map key must be a service name matching the charset.
+/// The map key must be a service name matching the charset. The name `env`
+/// is RESERVED (issue #214 AC9): `--use-env` is registered before the
+/// `--use-` prefix branch, so a profile named `env` would be silently
+/// unreachable — the parser refuses it, exit 2 naming the file AND line.
 String _serviceNameOf(YamlNode key, String path) {
   final name = key.value;
+  if (name == 'env') {
+    throw ConfigException(
+      '$path:${_lineOf(key)}: services.env: the service name "env" is '
+      'reserved (--use-env); choose another name',
+    );
+  }
   if (name is! String || !_serviceName.hasMatch(name)) {
     throw ConfigException(
       '$path:${_lineOf(key)}: services.${renderValue(name)}: '
@@ -249,6 +256,9 @@ List<String> _parseDir(
 }
 
 /// Parses the env overlay: map of legal identifier -> scalar string.
+/// Issue #214 invariant 3: a forbidden base name (PATH/HOME/TMPDIR/PWD/
+/// USER/LOGNAME/SHELL/TERMINFO/TERMINFO_DIRS) is refused, file AND line;
+/// the injectable base keys (TZ/TERM/COLORTERM/LANG/LC_*) keep working.
 Map<String, String> _parseEnv(
   YamlMap body,
   String name, {
@@ -266,11 +276,18 @@ Map<String, String> _parseEnv(
   for (final entry in node.nodes.entries) {
     final key = entry.key;
     final envName = key.value;
-    if (envName is! String || !_envName.hasMatch(envName)) {
+    if (envName is! String || !kEnvNamePattern.hasMatch(envName)) {
       throw ConfigException(
         '$path:${_lineOf(key)}: services.$name.env.'
         '${renderValue(envName)}: env name must match '
         '[A-Za-z_][A-Za-z0-9_]*',
+      );
+    }
+    if (kForbiddenInjectBaseNames.contains(envName)) {
+      throw ConfigException(
+        '$path:${_lineOf(key)}: services.$name.env.$envName: '
+        'base key cannot be injected '
+        '(injectable base keys: COLORTERM, LANG, LC_*, TERM, TZ)',
       );
     }
     final valueNode = entry.value;
@@ -284,6 +301,56 @@ Map<String, String> _parseEnv(
     env[envName] = value;
   }
   return env;
+}
+
+/// A parsed env file (issue #214): ONE file = one `--use-env` set. Top-level
+/// keys `apiVersion` (required), `description`, `pass`, `inject`; the same
+/// pass/inject grammar and invariant-3 checks as the manifest (one shared
+/// parser). The set name is the file stem (chosen by the caller).
+final class EnvFileDoc {
+  /// Creates a doc; empty maps = no pass/inject.
+  const EnvFileDoc({this.pass = const {}, this.inject = const {}});
+
+  /// Forwarded host variables, SANDBOX_NAME: HOST_NAME.
+  final Map<String, String> pass;
+
+  /// Injected literal values, NAME: value.
+  final Map<String, String> inject;
+}
+
+/// Parses an env file document. STRICT: any deviation throws [ConfigException]
+/// naming [path] and the offending LINE. Reuses the services.yaml loader
+/// conventions (`_loadDocument` catches the duplicate-key YamlException into
+/// `<path>:<line>: invalid yaml:`) and the shared env grammar.
+EnvFileDoc parseEnvFile(String text, {required String path}) {
+  final doc = _loadDocument(text, path);
+  for (final entry in doc.nodes.entries) {
+    final v = entry.key.value;
+    if (v is! String ||
+        (v != 'apiVersion' &&
+            v != 'description' &&
+            v != 'pass' &&
+            v != 'inject')) {
+      throw ConfigException(
+        '$path:${_lineOf(entry.key)}: ${renderValue(v)}: '
+        'unknown key (allowed: [apiVersion, description, inject, pass])',
+      );
+    }
+  }
+  final apiVersion = doc.nodes['apiVersion'];
+  if (apiVersion == null || apiVersion.value != 'cube-sandbox/v1') {
+    throw ConfigException(
+      '$path:${_lineOf(apiVersion ?? doc)}: apiVersion: must be '
+      '"cube-sandbox/v1", got ${renderValue(apiVersion?.value)}',
+    );
+  }
+  final maps = parseEnvMaps(
+    passNode: doc['pass'],
+    injectNode: doc['inject'],
+    passWhere: '$path: pass',
+    injectWhere: '$path: inject',
+  );
+  return EnvFileDoc(pass: maps.pass, inject: maps.inject);
 }
 
 /// Loads + parses [kServiceProfilesPath] under [home]. Returns null when

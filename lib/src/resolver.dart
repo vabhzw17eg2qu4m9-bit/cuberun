@@ -10,6 +10,7 @@ import 'dart:io' as io;
 import 'exceptions.dart';
 import 'agents_md.dart';
 import 'harness_manifest.dart';
+import 'open_once.dart';
 import 'presets.dart';
 
 /// Where a harness spec came from.
@@ -42,6 +43,7 @@ final class ResolvedHarness {
     required this.spec,
     required this.source,
     this.path,
+    this.realPath,
     this.sourceText,
   });
 
@@ -53,6 +55,11 @@ final class ResolvedHarness {
 
   /// File path (null for presets).
   final String? path;
+
+  /// The real path (symlinks resolved) of the OPENED file — the trust
+  /// verdict path (issue #214 invariant 7). Null for presets and inline
+  /// yaml; set for file sources via open-once.
+  final String? realPath;
 
   /// The raw manifest text this resolution consumed (issue #69): the
   /// cache-provenance and shadow checks fingerprint THIS, so a changed
@@ -197,10 +204,13 @@ final class HarnessResolver {
 
   /// Parses a manifest file, keying the spec name on the FILENAME stem
   /// (E8); strict-parse failures name the file in the error. The raw
-  /// text rides along as provenance (issue #69).
+  /// text rides along as provenance (issue #69). Open-once (issue #214
+  /// AC16): the bytes AND the realpath come from the SAME opened
+  /// descriptor, so a swapped path cannot change the trust verdict.
   ResolvedHarness _fromFile(io.File f, HarnessSource source) {
     final stem = f.path.split('/').last.replaceAll(RegExp(r'\.yaml$'), '');
-    final text = f.readAsStringSync();
+    final opened = openOnceText(f.path);
+    final text = opened.text;
     final spec = HarnessSpec.fromYamlText(text, sourcePath: f.path);
     final rekeyed = spec.name == stem
         ? spec
@@ -216,11 +226,13 @@ final class HarnessResolver {
             extraWrite: spec.extraWrite,
             extraWritePrefix: spec.extraWritePrefix,
             network: spec.network,
+            env: spec.env,
           );
     return ResolvedHarness(
       spec: rekeyed,
       source: source,
       path: f.path,
+      realPath: opened.realPath,
       sourceText: text,
     );
   }

@@ -28,14 +28,32 @@ final class CommandOutcome {
   bool get launchFailed => exitCode == null;
 }
 
-/// Injectable command execution (tests fake the backend).
+/// Injectable command execution (tests fake the backend). [environment]
+/// is the filtered child env (issue #214 AC12): when non-null the child
+/// receives EXACTLY it (includeParentEnvironment: false); null inherits.
 typedef CommandRunner =
-    Future<CommandOutcome> Function(String exe, List<String> args);
+    Future<CommandOutcome> Function(
+      String exe,
+      List<String> args, {
+      Map<String, String>? environment,
+    });
 
 /// dart:io-backed runner: spawns, captures both pipes, never inherits.
-Future<CommandOutcome> processRunner(String exe, List<String> args) async {
+/// [environment] filters the child env (issue #214 AC12) — a non-null map
+/// is the EXACT child environ (includeParentEnvironment: false); null keeps
+/// the inherit-only legacy seam.
+Future<CommandOutcome> processRunner(
+  String exe,
+  List<String> args, {
+  Map<String, String>? environment,
+}) async {
   try {
-    final proc = await io.Process.start(exe, args);
+    final proc = await io.Process.start(
+      exe,
+      args,
+      environment: environment,
+      includeParentEnvironment: environment == null,
+    );
     final outFut = proc.stdout
         .transform(const convert.Utf8Decoder(allowMalformed: true))
         .join();
@@ -54,25 +72,38 @@ Future<CommandOutcome> processRunner(String exe, List<String> args) async {
   }
 }
 
-/// Preflight result: [ok] false carries a printable [detail].
+/// Preflight result: [ok] false carries a printable [detail]. [backendPath]
+/// is the ABSOLUTE backend path preflight resolved (issue #214 AC13) — the
+/// launch shapes consume it (execve does no PATH search); null on a miss.
 final class BackendCheck {
   /// Creates a check result.
-  const BackendCheck({required this.ok, required this.detail});
+  const BackendCheck({
+    required this.ok,
+    required this.detail,
+    this.backendPath,
+  });
 
   /// Whether the backend can confine.
   final bool ok;
 
   /// Human diagnostic (printed by the CLI on failure).
   final String detail;
+
+  /// The resolved ABSOLUTE backend path (null on a miss).
+  final String? backendPath;
 }
 
 /// Runs the fail-closed preflight: host platform must be macOS,
 /// `sandbox-exec` must exist, and the backend must ACCEPT a trivial
-/// profile (a rejecting/sabotaged backend fails closed too).
+/// profile (a rejecting/sabotaged backend fails closed too). The probe
+/// child receives ONLY [environment] (issue #214 AC12: the base set, no
+/// secret-shaped key reaches even the trivial probe child). Returns the
+/// resolved ABSOLUTE backend path for the launch shapes (AC13).
 Future<BackendCheck> preflightBackend({
   CommandRunner? runner,
   String Function()? platform,
   String? Function(String name)? which,
+  Map<String, String>? environment,
 }) async {
   runner ??= processRunner;
   platform ??= () => io.Platform.operatingSystem;
@@ -90,7 +121,7 @@ Future<BackendCheck> preflightBackend({
     '-p',
     '(version 1)(allow default)',
     '/usr/bin/true',
-  ]);
+  ], environment: environment);
   if (probe.launchFailed) {
     return BackendCheck(ok: false, detail: 'sandbox-exec probe could not run');
   }
@@ -102,7 +133,11 @@ Future<BackendCheck> preflightBackend({
           '${probe.stderr.trim().split('\n').take(3).join(' | ')}',
     );
   }
-  return BackendCheck(ok: true, detail: 'sandbox-exec probe ok');
+  return BackendCheck(
+    ok: true,
+    detail: 'sandbox-exec probe ok',
+    backendPath: sandboxExec,
+  );
 }
 
 /// Minimal `which` over an explicit [path] string (`$PATH`-shaped,

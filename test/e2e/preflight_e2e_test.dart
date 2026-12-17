@@ -11,7 +11,7 @@ void main() {
   test('injected: non-macOS platform fails closed', () async {
     final check = await preflightBackend(
       platform: () => 'linux',
-      runner: (exe, args) async =>
+      runner: (exe, args, {environment}) async =>
           const CommandOutcome(exitCode: 0, stdout: '', stderr: ''),
     );
     expect(check.ok, isFalse);
@@ -22,7 +22,7 @@ void main() {
     final check = await preflightBackend(
       platform: () => 'macos',
       which: (_) => null,
-      runner: (exe, args) async =>
+      runner: (exe, args, {environment}) async =>
           const CommandOutcome(exitCode: 0, stdout: '', stderr: ''),
     );
     expect(check.ok, isFalse);
@@ -33,7 +33,7 @@ void main() {
     final check = await preflightBackend(
       platform: () => 'macos',
       which: (_) => '/usr/bin/sandbox-exec',
-      runner: (exe, args) async => const CommandOutcome(
+      runner: (exe, args, {environment}) async => const CommandOutcome(
         exitCode: 65,
         stdout: '',
         stderr: 'no version specified\nline 2\nline 3\nline 4',
@@ -48,7 +48,7 @@ void main() {
     final check = await preflightBackend(
       platform: () => 'macos',
       which: (_) => '/usr/bin/sandbox-exec',
-      runner: (exe, args) async =>
+      runner: (exe, args, {environment}) async =>
           const CommandOutcome(exitCode: 0, stdout: '', stderr: ''),
     );
     expect(check.ok, isTrue);

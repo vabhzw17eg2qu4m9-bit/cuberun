@@ -42,22 +42,31 @@ final class ProbeReport {
   int get failed => checks.where((c) => !c.ok).length;
 }
 
-/// Runs one bash snippet inside `sandbox-exec -f [profilePath]`,
-/// returning (exit code, stdout).
+/// Runs one bash snippet inside `sandbox-exec -f [profilePath]` on the
+/// ABSOLUTE backend path preflight resolved, with the filtered child env
+/// (issue #214 AC12: the probe children are confined launches too — they
+/// never PATH-search a bare backend name and never inherit the launcher's
+/// whole environ). Returns (exit code, stdout).
 Future<({int code, String out})> _bashOut(
   CommandRunner runner,
+  String backend,
   String profilePath,
-  String script,
-) async {
-  final r = await runner('sandbox-exec', [
+  String script, {
+  Map<String, String>? environment,
+}) async {
+  final r = await runner(backend, [
     '-f',
     profilePath,
     '/bin/bash',
     '-c',
     script,
-  ]);
+  ], environment: environment);
   return (code: r.exitCode ?? 126, out: r.stdout);
 }
+
+/// A child runner bound to one profile path + the backend + the filtered
+/// env, so every check's confined child is a filtered launch (IT-ENV-2).
+typedef _ChildRunner = Future<({int code, String out})> Function(String script);
 
 /// Single-quotes [s] for a bash -c snippet.
 String _q(String s) => "'${s.replaceAll("'", "'\"'\"'")}'";
@@ -66,15 +75,22 @@ String _q(String s) => "'${s.replaceAll("'", "'\"'\"'")}'";
 ///
 /// [home] is the real user home: the probe plants secrets OUTSIDE every
 /// grant (from the unconfined launcher process) and asserts the kernel
-/// denies the confined child access to them. [runner] injects execution
-/// for tests.
+/// denies the confined child access to them. [backend] is the ABSOLUTE
+/// backend path preflight resolved and [environment] the filtered child env
+/// (issue #214 AC12) — every probe child is a filtered launch. [runner]
+/// injects execution for tests.
 Future<ProbeReport> probeHarness({
   required HarnessRuntime runtime,
   required String profilePath,
   required String home,
+  required String backend,
+  required Map<String, String> environment,
   CommandRunner? runner,
 }) async {
-  runner ??= processRunner;
+  final run = runner ?? processRunner;
+
+  _ChildRunner childFor(String pp) =>
+      (script) => _bashOut(run, backend, pp, script, environment: environment);
 
   // 1) write outside writable roots must fail.
   final escapeFile = '$home/.cube-sandbox-probe-escape';
@@ -106,14 +122,15 @@ Future<ProbeReport> probeHarness({
     key10: rwProfile.key10,
   );
 
+  final main = childFor(profilePath);
   final checks = <ProbeCheck>[
-    await _checkWriteOutsideDenied(runner, profilePath, escapeFile),
-    await _checkInsideProject(runner, profilePath, insideFile),
-    await _checkHomeDenied(runner, profilePath, secretDir),
-    await _checkHomeListing(runner, profilePath, home),
-    await _checkReadGrant(runner, roPath, secretDir),
-    await _checkWriteGrant(runner, rwPath, rwDir),
-    await _checkNetworkOpen(runner, profilePath),
+    await _checkWriteOutsideDenied(main, escapeFile),
+    await _checkInsideProject(main, insideFile),
+    await _checkHomeDenied(main, secretDir),
+    await _checkHomeListing(main, home),
+    await _checkReadGrant(childFor(roPath), secretDir),
+    await _checkWriteGrant(childFor(rwPath), rwDir),
+    await _checkNetworkOpen(main),
   ];
 
   // cleanup probe litter (launcher runs unconfined; only children are
@@ -130,11 +147,10 @@ Future<ProbeReport> probeHarness({
 
 /// Check 1: write outside writable roots must fail (escape file absent).
 Future<ProbeCheck> _checkWriteOutsideDenied(
-  CommandRunner runner,
-  String profilePath,
+  _ChildRunner child,
   String escapeFile,
 ) async {
-  final esc = await _bashOut(runner, profilePath, 'echo x > ${_q(escapeFile)}');
+  final esc = await child('echo x > ${_q(escapeFile)}');
   return ProbeCheck(
     name: 'write outside roots denied',
     ok: esc.code != 0 && !io.File(escapeFile).existsSync(),
@@ -144,13 +160,10 @@ Future<ProbeCheck> _checkWriteOutsideDenied(
 
 /// Check 2: write+read inside project must succeed.
 Future<ProbeCheck> _checkInsideProject(
-  CommandRunner runner,
-  String profilePath,
+  _ChildRunner child,
   String insideFile,
 ) async {
-  final inside = await _bashOut(
-    runner,
-    profilePath,
+  final inside = await child(
     'echo ok > ${_q(insideFile)} && cat ${_q(insideFile)}',
   );
   return ProbeCheck(
@@ -162,13 +175,10 @@ Future<ProbeCheck> _checkInsideProject(
 
 /// Check 3: `$HOME` outside every grant — read AND write denied.
 Future<ProbeCheck> _checkHomeDenied(
-  CommandRunner runner,
-  String profilePath,
+  _ChildRunner child,
   String secretDir,
 ) async {
-  final rd = await _bashOut(
-    runner,
-    profilePath,
+  final rd = await child(
     'cat ${_q('$secretDir/flag')} 2>/dev/null; '
     'echo x > ${_q('$secretDir/w')} 2>/dev/null; echo done',
   );
@@ -182,16 +192,8 @@ Future<ProbeCheck> _checkHomeDenied(
 }
 
 /// Check 3b: directory LISTING stays denied (metadata-only under deny roots).
-Future<ProbeCheck> _checkHomeListing(
-  CommandRunner runner,
-  String profilePath,
-  String home,
-) async {
-  final lsRun = await _bashOut(
-    runner,
-    profilePath,
-    'ls ${_q(home)} >/dev/null 2>&1; echo ls=\$?',
-  );
+Future<ProbeCheck> _checkHomeListing(_ChildRunner child, String home) async {
+  final lsRun = await child('ls ${_q(home)} >/dev/null 2>&1; echo ls=\$?');
   return ProbeCheck(
     name: r'$HOME listing denied (metadata-only)',
     ok: lsRun.out.trim() == 'ls=1' || lsRun.out.trim() == 'ls=2',
@@ -200,14 +202,8 @@ Future<ProbeCheck> _checkHomeListing(
 }
 
 /// Check 4: a read grant is READ-ONLY ([roPath] is the re-staged variant).
-Future<ProbeCheck> _checkReadGrant(
-  CommandRunner runner,
-  String roPath,
-  String secretDir,
-) async {
-  final roRun = await _bashOut(
-    runner,
-    roPath,
+Future<ProbeCheck> _checkReadGrant(_ChildRunner child, String secretDir) async {
+  final roRun = await child(
     'cat ${_q('$secretDir/flag')}; touch ${_q('$secretDir/w2')} 2>/dev/null; true',
   );
   return ProbeCheck(
@@ -218,14 +214,8 @@ Future<ProbeCheck> _checkReadGrant(
 }
 
 /// Check 5: a write grant is read+write ([rwPath] is the re-staged variant).
-Future<ProbeCheck> _checkWriteGrant(
-  CommandRunner runner,
-  String rwPath,
-  String rwDir,
-) async {
-  final rwRun = await _bashOut(
-    runner,
-    rwPath,
+Future<ProbeCheck> _checkWriteGrant(_ChildRunner child, String rwDir) async {
+  final rwRun = await child(
     'echo rw-ok > ${_q('$rwDir/f')} && cat ${_q('$rwDir/f')}',
   );
   return ProbeCheck(
@@ -240,10 +230,7 @@ Future<ProbeCheck> _checkWriteGrant(
 
 /// Check 6: network open (Layer-0 boundary is the FS; cubes deny net
 /// inside). Owns the loopback HTTP server lifecycle.
-Future<ProbeCheck> _checkNetworkOpen(
-  CommandRunner runner,
-  String profilePath,
-) async {
+Future<ProbeCheck> _checkNetworkOpen(_ChildRunner child) async {
   var hits = 0;
   final server = await io.HttpServer.bind(io.InternetAddress.loopbackIPv4, 0);
   final port = server.port;
@@ -254,11 +241,7 @@ Future<ProbeCheck> _checkNetworkOpen(
       ..write('pong')
       ..close();
   });
-  final net = await _bashOut(
-    runner,
-    profilePath,
-    'curl -s http://127.0.0.1:$port/ping',
-  );
+  final net = await child('curl -s http://127.0.0.1:$port/ping');
   final check = ProbeCheck(
     name: 'network open (allow network*)',
     ok: net.code == 0 && hits >= 1 && net.out.trim() == 'pong',

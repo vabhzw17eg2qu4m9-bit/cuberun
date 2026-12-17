@@ -1,6 +1,6 @@
-import 'dart:async';
 import 'dart:io';
 
+import 'package:cube_sandbox/src/open_once.dart';
 import 'package:test/test.dart';
 
 /// UT-11 / AC16 (issue #214, invariant 7) — open-once: every manifest/env

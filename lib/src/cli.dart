@@ -14,6 +14,7 @@ import 'exceptions.dart';
 import 'agents_md.dart';
 import 'banner.dart';
 import 'cache_policy.dart';
+import 'env_sets.dart';
 import 'folder_groups.dart';
 import 'launch_argv.dart';
 import 'launcher.dart';
@@ -53,7 +54,7 @@ Usage:
       two are mutually exclusive. The harness always gets the caller's
       stdio, the foreground pgrp and no detach — identical spawn flags
       on every launch path (fresh build, cache hit, rebuild). Options
-      (--file/--yaml/--use-*/--folders) precede the profile;
+      (--file/--yaml/--use-*/--folders/--use-env) precede the profile;
       everything AFTER it is the harness's argv, forwarded verbatim
       (order preserved) and never affects the staged profile key.
       Service grants: --use-github, --use-gitlab, --use-nvm, --use-uv
@@ -61,6 +62,10 @@ Usage:
       Folder groups: --folders <group[,group...]> widens this run with
       named groups from ~/.cube-sandbox/folders.yaml (repeatable,
       accumulates; unknown group or missing file is a config error).
+      Env (default-deny): --use-env <name|path[,…]> forwards host
+      variables into the confined child — the child receives ONLY the
+      pinned base set, the explicitly passed variables and the config
+      injects; every other launcher variable is invisible (see Env below).
       --yaml passes the manifest inline ('-' reads stdin); --yaml +
       --file together is an error. `-- <command…>` overrides the
       harness command.
@@ -93,6 +98,30 @@ Folder groups:
                        this run's profile (launch/show/sbpl/probe;
                        repeatable, accumulates; the file is never read
                        without the flag)
+
+Env (default-deny forwarding):
+  The confined child's environment is DEFAULT-DENY: it receives ONLY the
+  pinned base set (PATH/HOME/TMPDIR/PWD/USER/LOGNAME/SHELL/LANG/LC_*/TZ/
+  TERM/COLORTERM/TERMINFO/TERMINFO_DIRS, present-on-host only), the
+  explicitly passed variables, and the config injects — every other
+  launcher variable is invisible. Nothing is inherited; no flag re-enables
+  full inheritance.
+  --use-env <name|path[,name|path…]>  forward host variables via a reusable
+                       env set. Repeatable; each occurrence takes ONE
+                       comma-separated token of set names and/or .yaml paths.
+                       A bare name reads ONLY ~/.cube-sandbox/env/<name>.yaml;
+                       a path item is honored only OUTSIDE every write grant
+                       (a pass: under a write grant is refused). One file =
+                       one set; the set name is the file stem. `pass:` maps
+                       SANDBOX_NAME: HOST_NAME; `inject:` sets NAME: literal.
+                       Source chain (earliest wins): --use-env (sorted set
+                       name) > services.yaml > manifest. The winner is FINAL —
+                       an absent host variable means the name does not exist.
+                       A project profile may NOT carry pass: (secrets arrive
+                       only via --use-env). launch/show/sbpl/probe parse and
+                       resolve it identically; show/sbpl/probe list the
+                       resolved key names with sources (names only, never
+                       values). init rejects it.
 
 Env knobs:
   CUBE_SANDBOX_EXTRA_READ   colon-separated read-only grants (~ ok)
@@ -176,6 +205,7 @@ final class _Opts {
     this.folders,
     this.command,
     this.flags,
+    this.useEnv,
   );
 
   final List<String> positional;
@@ -189,6 +219,11 @@ final class _Opts {
   List<String> folders;
   List<String> command; // after `--` (empty = profile default)
   Map<String, String> flags; // --flag value / --bool
+
+  /// `--use-env` value tokens (raw, comma lists; occurrences accumulate —
+  /// issue #214). Registered BEFORE the `--use-` prefix branch so the
+  /// reserved service name `env` is never swallowed as a service id.
+  List<String> useEnv;
 }
 
 /// Scans verb args: positional words, `--file <f>`, `--yaml <text|->`,
@@ -206,6 +241,7 @@ _Opts _scanOpts(
   String? yaml;
   final services = <String>{};
   final folders = <String>[];
+  final useEnv = <String>[];
   var command = <String>[];
   var i = 0;
   for (; i < args.length; i++) {
@@ -213,6 +249,19 @@ _Opts _scanOpts(
     if (a == '--') {
       command = args.sublist(i + 1);
       break;
+    }
+    // --use-env is registered BEFORE the --use- prefix branch (issue #214
+    // AC9): the service name `env` is reserved, so a `--use-env` flag must
+    // never be swallowed as service id `env`. One comma-separated token per
+    // occurrence, accumulating like --folders.
+    if (a == '--use-env') {
+      if (i + 1 >= args.length) {
+        throw const ConfigException(
+          '--use-env: requires a set name or .yaml path argument',
+        );
+      }
+      useEnv.add(args[++i]);
+      continue;
     }
     if (a.startsWith('--use-')) {
       services.add(a.substring(6));
@@ -258,7 +307,16 @@ _Opts _scanOpts(
     }
     positional.add(a);
   }
-  return _Opts(positional, file, yaml, services, folders, command, flags);
+  return _Opts(
+    positional,
+    file,
+    yaml,
+    services,
+    folders,
+    command,
+    flags,
+    useEnv,
+  );
 }
 
 Future<
@@ -268,6 +326,7 @@ Future<
     List<String> cacheWarnings,
     String? folderStamp,
     String? serviceStamp,
+    String? envStamp,
   })
 >
 _resolveForRun(_Opts opts, String verb) async {
@@ -275,8 +334,15 @@ _resolveForRun(_Opts opts, String verb) async {
     throw ConfigException('$verb <profile>: profile name required');
   }
   var yaml = opts.yaml;
+  var usedStdin = false;
+  var stdinHasTerminal = false;
   if (yaml == '-') {
+    // Issue #214 D8: the TTY fact is taken BEFORE stdin is read — a piped
+    // manifest is an untrusted file (no `pass:`), an interactive terminal
+    // may carry it.
+    stdinHasTerminal = io.stdin.hasTerminal;
     yaml = await readManifestStdin();
+    usedStdin = true;
   }
   final cwd = io.Directory.current.path;
   final home = io.Platform.environment['HOME'] ?? '/';
@@ -284,6 +350,12 @@ _resolveForRun(_Opts opts, String verb) async {
     cwd: cwd,
     home: home,
   ).resolve(opts.positional.first, file: opts.file, yaml: yaml);
+
+  // Env sets (issue #214): selected per run; the flag unused => the env/
+  // dir is NEVER read (the lazy contract, mirrored from --folders).
+  final envSets = opts.useEnv.isEmpty
+      ? const <EnvSetSelection>[]
+      : loadEnvSets(opts.useEnv, home: home);
 
   // Service profiles (issue #204): services.yaml is read ONLY when a
   // non-built-in --use-* id is named — built-in-only runs never touch
@@ -319,6 +391,8 @@ _resolveForRun(_Opts opts, String verb) async {
     folderRead: folders?.read ?? const [],
     folderWrite: folders?.write ?? const [],
     serviceProfiles: profiles,
+    envSets: envSets,
+    manifestSource: _manifestSourceInfo(resolved, usedStdin, stdinHasTerminal),
     // withGrants is the extension seam: the layer's loudness rides along.
   ).withGrants(warnings: folders?.warnings ?? const []);
   // Issue #69 loudness: a DIFFERING same-stem copy in another chain
@@ -328,13 +402,110 @@ _resolveForRun(_Opts opts, String verb) async {
     projectDir: '$cwd/.cube-sandbox',
     userDir: '$home/.cube-sandbox',
   );
+  // Issue #214 AC8: the env stamp records pass/inject KEY names + winners
+  // + selected set names/paths — values never. Empty selection => no stamp.
+  final envStampText = envStamp(
+    pass: runtime.envPolicy.pass,
+    inject: runtime.envPolicy.inject,
+    sets: runtime.envVisibility.sets,
+  );
   return (
     resolved: resolved,
     runtime: runtime,
     cacheWarnings: cacheWarnings,
     folderStamp: folders == null ? null : folderGroupsStamp(folders.groups),
     serviceStamp: serviceStamp,
+    envStamp: envStampText.isEmpty ? null : envStampText,
   );
+}
+
+/// The manifest's source kind + opened paths for the trust boundary
+/// (issue #214 invariant 7): a preset/user/inline/TTY-stdin source is
+/// trusted; a project/piped-stdin source is not; a `--file` path is
+/// grant-dependent (checked inside the resolve against the write grants).
+ManifestSourceInfo _manifestSourceInfo(
+  ResolvedHarness resolved,
+  bool usedStdin,
+  bool stdinHasTerminal,
+) {
+  if (usedStdin) {
+    return ManifestSourceInfo(
+      kind: stdinHasTerminal
+          ? ManifestSourceKind.ttyStdin
+          : ManifestSourceKind.pipedStdin,
+    );
+  }
+  return switch (resolved.source) {
+    HarnessSource.preset => const ManifestSourceInfo(
+      kind: ManifestSourceKind.preset,
+    ),
+    HarnessSource.user => ManifestSourceInfo(
+      kind: ManifestSourceKind.user,
+      path: resolved.path,
+      realPath: resolved.realPath ?? '',
+    ),
+    HarnessSource.project => ManifestSourceInfo(
+      kind: ManifestSourceKind.project,
+      path: resolved.path,
+      realPath: resolved.realPath ?? '',
+    ),
+    HarnessSource.file => ManifestSourceInfo(
+      kind: ManifestSourceKind.file,
+      path: resolved.path,
+      realPath: resolved.realPath ?? '',
+    ),
+    HarnessSource.yaml => const ManifestSourceInfo(
+      kind: ManifestSourceKind.inlineYaml,
+    ),
+  };
+}
+
+/// The part-2 env listing (AC7): resolved child-env KEY names with source
+/// attribution (base / agent-root / pass / inject), requested-but-absent
+/// entries, and the dropped secret-shaped names. NAMES only — never values.
+/// `show` always lists the dropped names (also when `pass:` is configured).
+List<String> envListingLines(
+  HarnessRuntime runtime,
+  Map<String?, String?> hostEnv,
+) {
+  final lines = <String>[];
+  final base = runtime.envPolicy.base.keys.toList()..sort();
+  if (base.isNotEmpty) {
+    lines.add('   env    : base    ${base.join(' ')}');
+  }
+  final agentRootEnv = runtime.envPolicy.agentRootEnv;
+  if (agentRootEnv != null) {
+    lines.add('            agent-root $agentRootEnv (auto-passed)');
+  }
+  final pass = runtime.envPolicy.pass.keys.toList()..sort();
+  for (final name in pass) {
+    final src = runtime.envVisibility.passSources[name];
+    lines.add('            pass    $name${src == null ? '' : ' ($src)'}');
+  }
+  final inject = runtime.envPolicy.inject.keys.toList()..sort();
+  for (final name in inject) {
+    final src = runtime.envVisibility.injectSources[name];
+    lines.add('            inject  $name${src == null ? '' : ' ($src)'}');
+  }
+  for (final entry in runtime.envVisibility.absent.entries) {
+    lines.add(
+      '            absent  ${entry.key} <- ${entry.value} — requested but '
+      'absent on the host',
+    );
+  }
+  final forwarded = <String>{...base, ...pass, ...inject};
+  if (agentRootEnv != null) forwarded.add(agentRootEnv);
+  final dropped = [
+    for (final n in secretShapedEnvNames(hostEnv))
+      if (!forwarded.contains(n)) n,
+  ];
+  if (dropped.isNotEmpty) {
+    lines.add(
+      '            dropped ${dropped.join(' ')} '
+      '(secret-shaped names, not passed)',
+    );
+  }
+  return lines;
 }
 
 void _printWarnings(HarnessRuntime rt, void Function(String) err) {
@@ -367,15 +538,19 @@ Future<int> _cmdLaunch(List<String> args, void Function(String) err) async {
   final r = await _resolveForRun(opts, 'launch');
   final resolved = r.resolved;
   final runtime = r.runtime;
+  final hostEnv = io.Platform.environment;
 
-  final check = await preflightBackend();
-  if (!check.ok) {
+  // Issue #214 AC12: the preflight child receives ONLY the base set — no
+  // secret-shaped key reaches even the trivial probe child.
+  final check = await preflightBackend(environment: runtime.envPolicy.base);
+  if (!check.ok || check.backendPath == null) {
     err(
       'cube-sandbox: kernel backend unavailable: ${check.detail} '
       '(fail closed; nothing ran)',
     );
     return 126;
   }
+  final backendPath = check.backendPath!;
 
   final profile = emitProfile(runtime);
   final profilePath =
@@ -386,6 +561,7 @@ Future<int> _cmdLaunch(List<String> args, void Function(String) err) async {
     resolved: resolved,
     folderStamp: r.folderStamp,
     serviceStamp: r.serviceStamp,
+    envStamp: r.envStamp,
   );
   if (previous != null) {
     // Issue #69: same key10, changed source — the cache was re-tied.
@@ -403,6 +579,41 @@ Future<int> _cmdLaunch(List<String> args, void Function(String) err) async {
     return 126;
   }
 
+  // Issue #214 AC11: an UNTRUSTED profile source ignores `agentRootEnv` —
+  // print ONE names-only line when the variable is set on the host.
+  final ignoredAgentRootEnv = runtime.agentRootEnvIgnored;
+  if (ignoredAgentRootEnv != null && hostEnv[ignoredAgentRootEnv] != null) {
+    err(
+      'cube-sandbox: agentRootEnv $ignoredAgentRootEnv ignored — the '
+      'profile source is untrusted (move the profile to ~/.cube-sandbox/ '
+      'to use it)',
+    );
+  }
+
+  // Issue #214 AC15/D9: the migration warning — printed ONLY when the
+  // launch has NO `pass:` entry from any source AND secret-shaped names are
+  // dropped. Names only (sorted), never values; before the banner.
+  final forwardedNames = <String>{
+    ...runtime.envPolicy.base.keys,
+    ...runtime.envPolicy.pass.keys,
+    ...runtime.envPolicy.inject.keys,
+  };
+  if (runtime.envPolicy.agentRootEnv != null) {
+    forwardedNames.add(runtime.envPolicy.agentRootEnv!);
+  }
+  final warningNames = migrationWarningNames(
+    hostEnv: hostEnv,
+    anyPassEntry: runtime.envPolicy.pass.isNotEmpty,
+    forwardedNames: forwardedNames,
+  );
+  if (warningNames.isNotEmpty) {
+    err(
+      'cube-sandbox: not passed to the sandbox (secret-shaped names): '
+      '${warningNames.join(', ')}',
+    );
+    err('pass them with an env file: --use-env <name>');
+  }
+
   _banner(
     resolved,
     runtime,
@@ -411,6 +622,10 @@ Future<int> _cmdLaunch(List<String> args, void Function(String) err) async {
     err,
     warnings: r.cacheWarnings,
   );
+  // Issue #214 default-deny: the FULL child environment is the policy-built
+  // map — every launch shape hands it to the backend (execve envp / Process.start
+  // with includeParentEnvironment: false). No inherited launcher key survives.
+  final childEnv = buildChildEnv(hostEnv: hostEnv, policy: runtime.envPolicy);
   return launchConfined(
     profilePath: profilePath,
     command: [...command, ...split.tail],
@@ -422,10 +637,12 @@ Future<int> _cmdLaunch(List<String> args, void Function(String) err) async {
       spawnExitFlag: spawnExitFlag,
       stdinHasTerminal: io.stdin.hasTerminal,
     ),
+    // Issue #214 AC13: execve on the ABSOLUTE backend path preflight
+    // resolved (execve does no PATH search).
+    backend: backendPath,
     onFailClosed: err,
     spawnLogPath: io.Platform.environment['CUBE_SANDBOX_SPAWN_LOG'],
-    // services.yaml env overlays ride every launch shape (issue #204).
-    environment: runtime.serviceEnv.isEmpty ? null : runtime.serviceEnv,
+    environment: childEnv,
   );
 }
 
@@ -452,7 +669,8 @@ int _cmdInit(
       opts.file != null ||
       opts.yaml != null ||
       opts.services.isNotEmpty ||
-      opts.folders.isNotEmpty) {
+      opts.folders.isNotEmpty ||
+      opts.useEnv.isNotEmpty) {
     throw const ConfigException('init: no arguments expected (--force only)');
   }
   final home = io.Platform.environment['HOME'] ?? '/';
@@ -481,6 +699,12 @@ Future<int> _cmdShow(
     out,
     warnings: r.cacheWarnings,
   );
+  // Issue #214 AC7: the resolved child-env key listing (names only) —
+  // `show` always lists the dropped secret-shaped names, even when `pass:`
+  // is configured.
+  for (final line in envListingLines(runtime, io.Platform.environment)) {
+    out(line);
+  }
   return 0;
 }
 
@@ -494,6 +718,11 @@ Future<int> _cmdSbpl(
   _printWarnings(r.runtime, err);
   for (final w in r.cacheWarnings) {
     err('⚠  $w');
+  }
+  // Issue #214 AC7: the env listing rides STDERR — stdout stays EXACTLY
+  // the profile text (byte-identical to the staged file).
+  for (final line in envListingLines(r.runtime, io.Platform.environment)) {
+    err(line);
   }
   io.stdout.write(emitProfile(r.runtime).text);
   return 0;
@@ -535,14 +764,16 @@ Future<int> _cmdProbe(
   final r = await _resolveForRun(opts, 'probe');
   final runtime = r.runtime;
 
-  final check = await preflightBackend();
-  if (!check.ok) {
+  // Issue #214 AC12: the preflight child receives ONLY the base set.
+  final check = await preflightBackend(environment: runtime.envPolicy.base);
+  if (!check.ok || check.backendPath == null) {
     err(
       'cube-sandbox: kernel backend unavailable: ${check.detail} '
       '(fail closed; nothing ran)',
     );
     return 126;
   }
+  final backendPath = check.backendPath!;
 
   final profile = emitProfile(runtime);
   final previous = stageWithProvenance(
@@ -551,6 +782,7 @@ Future<int> _cmdProbe(
     resolved: r.resolved,
     folderStamp: r.folderStamp,
     serviceStamp: r.serviceStamp,
+    envStamp: r.envStamp,
   );
   if (previous != null) {
     // Issue #69: same warning contract as launch — the probe re-tied the
@@ -565,11 +797,24 @@ Future<int> _cmdProbe(
   for (final w in r.cacheWarnings) {
     err('⚠  $w');
   }
+  // Issue #214 AC7: the env listing rides STDERR, then the usual ok/FAIL
+  // lines on stdout.
+  for (final line in envListingLines(runtime, io.Platform.environment)) {
+    err(line);
+  }
   final home = io.Platform.environment['HOME'] ?? '/';
+  // Issue #214 AC12: the probe's confined children are filtered launches —
+  // the SAME EnvPolicy env as a launch, on the ABSOLUTE backend path.
+  final childEnv = buildChildEnv(
+    hostEnv: io.Platform.environment,
+    policy: runtime.envPolicy,
+  );
   final report = await probeHarness(
     runtime: runtime,
     profilePath: profilePath,
     home: home,
+    backend: backendPath,
+    environment: childEnv,
   );
   for (final c in report.checks) {
     if (c.ok) {

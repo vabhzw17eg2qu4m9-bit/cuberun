@@ -170,6 +170,32 @@ List<_Rule> _readGrantRules(HarnessRuntime runtime) {
   return reads;
 }
 
+/// Dot-dir write-denies (issue #214 AC14): the profile denies in-sandbox
+/// writes to `~/.cube-sandbox` and `<proj>/.cube-sandbox` on BOTH the
+/// as-typed path AND its realpath, each in `/` and `/private` spellings
+/// (bothSpellingsOf), deduped. This protects the trusted user dot-dir under
+/// a BROAD parent grant (`extraWrite: ~`), a SAME-LENGTH grant and DEEPER
+/// grants (`~/.cube-sandbox/env`), and closes the staged-`.sb` swap vector.
+/// A MISSING directory still gets the as-typed rule (the child cannot create
+/// it). Empty facts emit nothing (bare test fixtures).
+List<_Rule> _dotDirDenyRules(HarnessRuntime runtime) {
+  final paths = <String>{
+    if (runtime.userDotDir.isNotEmpty) runtime.userDotDir,
+    if (runtime.userDotDirReal.isNotEmpty) runtime.userDotDirReal,
+    if (runtime.projDotDir.isNotEmpty) runtime.projDotDir,
+    if (runtime.projDotDirReal.isNotEmpty) runtime.projDotDirReal,
+  };
+  final rules = <_Rule>[];
+  final seen = <String>{};
+  for (final p in paths) {
+    for (final sp in bothSpellingsOf(p)) {
+      if (seen.add(sp)) rules.add(_Rule(_Verb.deny, _Kind.subpath, sp));
+    }
+  }
+  rules.sort(_compare);
+  return rules;
+}
+
 /// Emits the deterministic SBPL profile for [runtime].
 SbplProfile emitProfile(HarnessRuntime runtime) {
   final lines = <String>['(version 1)', '(allow default)', '(allow network*)'];
@@ -182,6 +208,13 @@ SbplProfile emitProfile(HarnessRuntime runtime) {
   }
   for (final r in reads) {
     lines.add(_emit(r, 'file-read*'));
+  }
+  // Dot-dir write-denies (AC14): appended OUTSIDE the general rule sort as
+  // the LAST write rules. Seatbelt is last-match-wins and _sortKey sorts by
+  // ascending path length — a same-length or longer allow emitted AFTER a
+  // sorted-in deny would WIN, so these ride last (sorted among themselves).
+  for (final r in _dotDirDenyRules(runtime)) {
+    lines.add(_emit(r, 'file-write*'));
   }
 
   final text = '${lines.join('\n')}\n';
