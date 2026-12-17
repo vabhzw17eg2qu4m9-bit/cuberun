@@ -29,6 +29,7 @@ import 'package:yaml/yaml.dart';
 
 import 'exceptions.dart';
 import 'env_grammar.dart';
+import 'manifest_schema.dart';
 import 'paths.dart';
 
 final RegExp _namePattern = RegExp(r'^[a-z][a-z0-9-]*$');
@@ -153,21 +154,21 @@ final class HarnessSpec {
       );
     }
     _checkKeys(node, const {
-      'apiVersion',
+      kApiVersionKey,
       'kind',
       'metadata',
       'spec',
     }, sourcePath);
 
-    final api = node['apiVersion'];
+    final api = node[kApiVersionKey];
     if (api == null) {
       throw ConfigException(
-        '$sourcePath.apiVersion: required (expected "cube-sandbox/v1")',
+        '$sourcePath.$kApiVersionKey: required (expected "$kManifestApiVersion")',
       );
     }
-    if (api is! String || api != 'cube-sandbox/v1') {
+    if (api is! String || api != kManifestApiVersion) {
       throw ConfigException(
-        '$sourcePath.apiVersion: must be "cube-sandbox/v1", got ${renderValue(api)}',
+        '$sourcePath.$kApiVersionKey: must be "$kManifestApiVersion", got ${renderValue(api)}',
       );
     }
 
@@ -330,9 +331,9 @@ final class HarnessSpec {
   String toYamlText() {
     final b = StringBuffer();
     b.writeln(
-      '# cube-sandbox harness manifest — strict schema (apiVersion cube-sandbox/v1)',
+      '# cube-sandbox harness manifest — strict schema (apiVersion $kManifestApiVersion)',
     );
-    b.writeln('apiVersion: cube-sandbox/v1');
+    b.writeln('$kApiVersionKey: $kManifestApiVersion');
     b.writeln('kind: Harness');
     _emitMetadata(b);
     b.writeln('spec:');

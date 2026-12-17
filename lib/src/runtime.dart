@@ -157,6 +157,20 @@ enum ManifestSourceKind {
   file,
 }
 
+/// Source kinds trusted BEFORE any grant check (issue #214 invariant 7):
+/// operator-authored sources (preset/user/inline/TTY-stdin). `file` is
+/// grant-dependent (see [_manifestTrusted]); project/piped-stdin never are.
+const Set<ManifestSourceKind> _trustedManifestKinds = <ManifestSourceKind>{
+  ManifestSourceKind.preset,
+  ManifestSourceKind.user,
+  ManifestSourceKind.inlineYaml,
+  ManifestSourceKind.ttyStdin,
+};
+
+/// One opened manifest's source identity (kind + as-typed path + realpath),
+/// the transport for the trust verdict `resolveRuntime` makes (issue #214
+/// invariant 7): the verdict never trusts the lookup label, only the kind
+/// and the realpath of the opened file.
 final class ManifestSourceInfo {
   /// Creates the info; [kind] is the source kind, [path]/[realPath] the
   /// opened manifest's as-typed path and realpath (file sources).
@@ -173,11 +187,7 @@ final class ManifestSourceInfo {
 
   /// Whether `pass:`/`agentRootEnv` may be honored from this source kind
   /// BEFORE any grant check (preset/user/inline/tty-stdin yes; the rest no).
-  bool get trustedByKind =>
-      kind == ManifestSourceKind.preset ||
-      kind == ManifestSourceKind.user ||
-      kind == ManifestSourceKind.inlineYaml ||
-      kind == ManifestSourceKind.ttyStdin;
+  bool get trustedByKind => _trustedManifestKinds.contains(kind);
 }
 
 /// Per-name source attribution + requested-but-absent entries for the
@@ -555,16 +565,22 @@ bool _manifestTrusted(
   List<String> writePrefixes,
 ) {
   if (src == null) return true; // default trusted (UT / bare fixtures)
-  if (src.trustedByKind) return true;
   if (src.kind == ManifestSourceKind.file) {
-    // Grant-dependent: refused when the as-typed path OR the realpath lies
-    // under a write grant (either spelling).
-    if (_isUnderWriteGrant(src.path ?? '', writeGrants, writePrefixes)) {
-      return false;
-    }
-    return !_isUnderWriteGrant(src.realPath, writeGrants, writePrefixes);
+    return !_fileUnderAnyWriteGrant(src, writeGrants, writePrefixes);
   }
-  return false; // project / pipedStdin
+  return src.trustedByKind; // preset/user/inline/tty yes; project/piped no
+}
+
+/// Grant-dependent `--file` verdict: untrusted when the as-typed path OR
+/// the realpath lies under a write grant (either spelling) — a symlink out
+/// of the grant is refused.
+bool _fileUnderAnyWriteGrant(
+  ManifestSourceInfo src,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+) {
+  return _isUnderWriteGrant(src.path ?? '', writeGrants, writePrefixes) ||
+      _isUnderWriteGrant(src.realPath, writeGrants, writePrefixes);
 }
 
 /// Refuses a `pass:` in an untrusted manifest source, naming the source:
@@ -575,24 +591,30 @@ void _refuseUntrustedManifestPass(
   ManifestSourceInfo? src,
   bool trusted,
 ) {
-  if (trusted || !spec.env.hasPass) return;
-  if (src == null) return;
+  if (trusted || !spec.env.hasPass || src == null) return;
+  throw _untrustedPassException(src);
+}
+
+/// The refusal for an untrusted source, naming it: a project profile
+/// (D5/B9), a piped-stdin manifest (D8/B11), or a `--file` under a write
+/// grant (invariant 7).
+ConfigException _untrustedPassException(ManifestSourceInfo src) {
   if (src.kind == ManifestSourceKind.project) {
-    throw ConfigException(
+    return ConfigException(
       '${src.path}.spec.env.pass: not allowed in a project profile (the '
       'project directory is writable from the sandbox); pass the variables '
       'with --use-env <name>',
     );
   }
   if (src.kind == ManifestSourceKind.pipedStdin) {
-    throw ConfigException(
+    return ConfigException(
       '--yaml -: spec.env.pass refused — stdin is not a terminal (a piped '
       'manifest is an untrusted file)',
     );
   }
   // file under a write grant
   final grant = src.path ?? src.realPath;
-  throw ConfigException(
+  return ConfigException(
     '--file $grant: spec.env.pass refused — $grant is under a write grant of '
     'this run; keep the manifest outside every write grant, e.g. '
     '~/.cube-sandbox/',
@@ -604,6 +626,12 @@ void _refuseUntrustedManifestPass(
 /// listing names the set).
 String? _baseName(String? path) {
   if (path == null || path.isEmpty) return null;
+  return _lastSlashSegment(path);
+}
+
+/// The last `/`-segment of a non-empty [path] (the whole path when it
+/// contains no `/`).
+String _lastSlashSegment(String path) {
   final i = path.lastIndexOf('/');
   return i >= 0 ? path.substring(i + 1) : path;
 }
@@ -617,19 +645,29 @@ bool _isUnderWriteGrant(
   List<String> writePrefixes,
 ) {
   if (path.isEmpty) return false;
-  for (final spelling in bothSpellingsOf(path)) {
-    for (final g in writeGrants) {
-      for (final gs in bothSpellingsOf(g)) {
-        if (spelling == gs || spelling.startsWith('$gs/')) return true;
-      }
-    }
-    for (final g in writePrefixes) {
-      for (final gs in bothSpellingsOf(g)) {
-        if (spelling.startsWith(gs)) return true;
-      }
-    }
-  }
-  return false;
+  return bothSpellingsOf(path).any(
+    (spelling) => _matchesAnyWriteGrant(spelling, writeGrants, writePrefixes),
+  );
+}
+
+/// One spelling of [path] against both grant lists: equal to or under a
+/// subpath grant, or string-prefix-matching a prefix grant.
+bool _matchesAnyWriteGrant(
+  String spelling,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+) {
+  return writeGrants.any(
+        (g) => bothSpellingsOf(g).any((gs) => _isUnderSubpath(spelling, gs)),
+      ) ||
+      writePrefixes.any(
+        (g) => bothSpellingsOf(g).any((gs) => spelling.startsWith(gs)),
+      );
+}
+
+/// Equal to the grant or under it as a subpath (`$grant/...`).
+bool _isUnderSubpath(String spelling, String grant) {
+  return spelling == grant || spelling.startsWith('$grant/');
 }
 
 /// The folded EnvPolicy + visibility for the part-2 listing. Source chain
@@ -651,97 +689,181 @@ bool _isUnderWriteGrant(
 
   // Dedup the selected sets by resolved path, sorted by set name (earliest
   // wins). The loader already dedups; this is the resolve-time safety net.
-  final sortedSets = [...envSets]
-    ..sort((a, b) => a.setName.compareTo(b.setName));
-  final sets = <EnvSetSelection>[];
-  final seenPath = <String>{};
-  for (final s in sortedSets) {
-    if (seenPath.add(s.path)) sets.add(s);
-  }
+  final sets = _dedupeEnvSets(envSets);
 
   // Env-set PATH items under a write grant may not declare `pass:` (B10);
   // `inject:` stays allowed. The user env/ dir (envDir origin) is trusted.
-  // The check refuses when the as-typed path OR the realpath lies under a
-  // write grant (either spelling) — a symlink out of the grant is refused.
-  for (final s in sets) {
-    if (s.origin == EnvSetOrigin.path && s.pass.isNotEmpty) {
-      final underGrant =
-          _isUnderWriteGrant(s.path, writeGrants, writePrefixes) ||
-          _isUnderWriteGrant(s.realPath, writeGrants, writePrefixes);
-      if (underGrant) {
-        throw ConfigException(
-          '--use-env ${s.path}: pass: refused — ${s.path} is under a write '
-          'grant of this run; keep the file outside every write grant, e.g. '
-          '~/.cube-sandbox/env/',
-        );
-      }
-    }
-  }
+  _refuseSetPassUnderWriteGrant(sets, writeGrants, writePrefixes);
 
   // pass fold (highest priority first): env sets, then manifest.
-  final pass = <String, String>{};
-  final passSources = <String, String>{};
-  void addPass(Map<String, String> m, String label) {
-    for (final e in m.entries) {
-      if (!pass.containsKey(e.key)) {
-        pass[e.key] = e.value;
-        passSources[e.key] = label;
-      }
-    }
-  }
-
-  for (final s in sets) {
-    addPass(s.pass, _baseName(s.path) ?? s.setName);
-  }
-  addPass(spec.env.pass, manifestLabel);
+  final pass = _foldNames([
+    for (final s in sets) (map: s.pass, label: _baseName(s.path) ?? s.setName),
+    (map: spec.env.pass, label: manifestLabel),
+  ]);
 
   // inject fold: env sets, then services.yaml (sorted profile order), then
   // manifest.
-  final inject = <String, String>{};
-  final injectSources = <String, String>{};
-  void addInject(Map<String, String> m, String label) {
-    for (final e in m.entries) {
-      if (!inject.containsKey(e.key)) {
-        inject[e.key] = e.value;
-        injectSources[e.key] = label;
-      }
-    }
-  }
-
-  for (final s in sets) {
-    addInject(s.inject, _baseName(s.path) ?? s.setName);
-  }
-  if (serviceProfiles != null) {
-    final ids = services.toList()..sort();
-    for (final id in ids) {
-      final p = serviceProfiles.services[id];
-      if (p != null && p.env.isNotEmpty) addInject(p.env, 'services:$id');
-    }
-  }
-  addInject(spec.env.inject, manifestLabel);
+  final inject = _foldNames([
+    for (final s in sets)
+      (map: s.inject, label: _baseName(s.path) ?? s.setName),
+    ..._serviceInjectInputs(serviceProfiles, services),
+    (map: spec.env.inject, label: manifestLabel),
+  ]);
 
   // pass target ⊗ inject key on one sandbox name, any sources (EC3): the
   // single-file pair already failed at parse time; this catches cross-source.
-  for (final name in pass.keys) {
-    if (inject.containsKey(name)) {
-      throw ConfigException(
-        'env name $name: pass (${passSources[name]}) and inject '
-        '(${injectSources[name]}) target one sandbox name',
-      );
-    }
-  }
+  _refusePassInjectClash(pass, inject);
 
   // The agentRootEnv name is RESERVED: no pass/inject entry from any source
   // may target it (invariant 8 derived rule).
-  final are = spec.agentRootEnv;
-  if (are != null && (pass.containsKey(are) || inject.containsKey(are))) {
-    throw ConfigException(
-      'env name $are: agentRootEnv is reserved — no pass:/inject: entry may '
-      'target it',
-    );
-  }
+  _refuseAgentRootEnvTarget(spec.agentRootEnv, pass, inject);
 
   // The base set is host-relative (EC9): present base keys only.
+  final base = _baseSetFromHostEnv(env);
+
+  // requested-but-absent: a pass winner whose host variable is absent.
+  final absent = _absentHostNames(pass.map, env);
+
+  return (
+    policy: EnvPolicy(
+      base: base,
+      agentRootEnv: trusted ? spec.agentRootEnv : null,
+      pass: pass.map,
+      inject: inject.map,
+    ),
+    visibility: EnvVisibility(
+      passSources: pass.sources,
+      injectSources: inject.sources,
+      absent: absent,
+      sets: sets,
+    ),
+  );
+}
+
+/// One (map, source label) fold input, earliest source first.
+typedef _FoldInput = ({Map<String, String> map, String label});
+
+/// One folded name map + its per-name source labels (env attribution).
+final class _FoldedNames {
+  const _FoldedNames(this.map, this.sources);
+
+  /// The folded NAME -> value entries (earliest source wins).
+  final Map<String, String> map;
+
+  /// NAME -> winning source label.
+  final Map<String, String> sources;
+}
+
+/// Selected sets deduped by resolved path, sorted by set name (earliest
+/// wins). The loader already dedups; this is the resolve-time safety net.
+List<EnvSetSelection> _dedupeEnvSets(List<EnvSetSelection> envSets) {
+  final sorted = [...envSets]..sort((a, b) => a.setName.compareTo(b.setName));
+  final seenPath = <String>{};
+  return [
+    for (final s in sorted)
+      if (seenPath.add(s.path)) s,
+  ];
+}
+
+/// B10: an env-set PATH item under a write grant may not declare `pass:`
+/// (`inject:` stays allowed). The check refuses when the as-typed path OR
+/// the realpath lies under a write grant (either spelling) — a symlink out
+/// of the grant is refused. The user env/ dir (envDir origin) is trusted.
+void _refuseSetPassUnderWriteGrant(
+  List<EnvSetSelection> sets,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+) {
+  for (final s in sets) {
+    if (_setPassUnderWriteGrant(s, writeGrants, writePrefixes)) {
+      throw ConfigException(
+        '--use-env ${s.path}: pass: refused — ${s.path} is under a write '
+        'grant of this run; keep the file outside every write grant, e.g. '
+        '~/.cube-sandbox/env/',
+      );
+    }
+  }
+}
+
+/// The B10 predicate: a PATH-origin set declaring `pass:` whose as-typed
+/// path OR realpath lies under a write grant (either spelling).
+bool _setPassUnderWriteGrant(
+  EnvSetSelection s,
+  List<String> writeGrants,
+  List<String> writePrefixes,
+) {
+  return s.origin == EnvSetOrigin.path &&
+      s.pass.isNotEmpty &&
+      (_isUnderWriteGrant(s.path, writeGrants, writePrefixes) ||
+          _isUnderWriteGrant(s.realPath, writeGrants, writePrefixes));
+}
+
+/// First-wins fold of (map, label) inputs: each entry keeps its FIRST
+/// source's value and label.
+_FoldedNames _foldNames(List<_FoldInput> inputs) {
+  final map = <String, String>{};
+  final sources = <String, String>{};
+  for (final input in inputs) {
+    for (final e in input.map.entries) {
+      if (!map.containsKey(e.key)) {
+        map[e.key] = e.value;
+        sources[e.key] = input.label;
+      }
+    }
+  }
+  return _FoldedNames(map, sources);
+}
+
+/// services.yaml `env:` overlays (sorted profile order) as fold inputs.
+List<_FoldInput> _serviceInjectInputs(
+  ServiceProfilesDoc? serviceProfiles,
+  Set<String> services,
+) {
+  if (serviceProfiles == null) return const [];
+  final inputs = <_FoldInput>[];
+  for (final id in (services.toList()..sort())) {
+    final p = serviceProfiles.services[id];
+    if (p != null && p.env.isNotEmpty) {
+      inputs.add((map: p.env, label: 'services:$id'));
+    }
+  }
+  return inputs;
+}
+
+/// EC3: a pass target and an inject key on one sandbox name, from ANY
+/// sources — the single-file pair already failed at parse time; this
+/// catches the cross-source collision.
+void _refusePassInjectClash(_FoldedNames pass, _FoldedNames inject) {
+  for (final name in pass.map.keys) {
+    if (inject.map.containsKey(name)) {
+      throw ConfigException(
+        'env name $name: pass (${pass.sources[name]}) and inject '
+        '(${inject.sources[name]}) target one sandbox name',
+      );
+    }
+  }
+}
+
+/// Invariant 8 derived rule: the agentRootEnv name is RESERVED — no
+/// pass/inject entry from any source may target it.
+void _refuseAgentRootEnvTarget(
+  String? agentRootEnv,
+  _FoldedNames pass,
+  _FoldedNames inject,
+) {
+  if (agentRootEnv == null) return;
+  if (pass.map.containsKey(agentRootEnv) ||
+      inject.map.containsKey(agentRootEnv)) {
+    throw ConfigException(
+      'env name $agentRootEnv: agentRootEnv is reserved — no pass:/inject: '
+      'entry may target it',
+    );
+  }
+}
+
+/// The base set is host-relative (EC9): present base keys only, plus the
+/// `LC_*` prefix rule.
+Map<String, String> _baseSetFromHostEnv(Map<String?, String?> env) {
   final base = <String, String>{};
   for (final k in kBaseEnvNames) {
     final v = env[k];
@@ -751,27 +873,19 @@ bool _isUnderWriteGrant(
     final k = e.key;
     if (k != null && k.startsWith('LC_') && e.value != null) base[k] = e.value!;
   }
+  return base;
+}
 
-  // requested-but-absent: a pass winner whose host variable is absent.
+/// requested-but-absent: a pass winner whose host variable is absent.
+Map<String, String> _absentHostNames(
+  Map<String, String> pass,
+  Map<String?, String?> env,
+) {
   final absent = <String, String>{};
   for (final e in pass.entries) {
     if (env[e.value] == null) absent[e.key] = e.value;
   }
-
-  return (
-    policy: EnvPolicy(
-      base: base,
-      agentRootEnv: trusted ? spec.agentRootEnv : null,
-      pass: pass,
-      inject: inject,
-    ),
-    visibility: EnvVisibility(
-      passSources: passSources,
-      injectSources: injectSources,
-      absent: absent,
-      sets: sets,
-    ),
-  );
+  return absent;
 }
 
 /// The secret-shaped NAME heuristic (AC15, case-insensitive): contains

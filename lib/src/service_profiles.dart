@@ -16,6 +16,7 @@ import 'package:yaml/yaml.dart';
 
 import 'exceptions.dart';
 import 'env_grammar.dart';
+import 'manifest_schema.dart';
 import 'paths.dart';
 
 /// The single user-level services file (lexical spelling).
@@ -94,7 +95,7 @@ YamlMap _loadDocument(String text, String path) {
   }
   if (doc == null) {
     throw ConfigException(
-      '$path: empty document (apiVersion: cube-sandbox/v1 required)',
+      '$path: empty document ($kApiVersionKey: $kManifestApiVersion required)',
     );
   }
   if (doc is! YamlMap) {
@@ -108,18 +109,18 @@ YamlMap _loadDocument(String text, String path) {
 void _checkTopKeys(YamlMap doc, String path) {
   for (final entry in doc.nodes.entries) {
     final v = entry.key.value;
-    if (v is! String || (v != 'apiVersion' && v != 'services')) {
+    if (v is! String || (v != kApiVersionKey && v != 'services')) {
       throw ConfigException(
         '$path:${_lineOf(entry.key)}: ${renderValue(v)}: '
-        'unknown key (allowed: [apiVersion, services])',
+        'unknown key (allowed: [$kApiVersionKey, services])',
       );
     }
   }
-  final apiVersion = doc.nodes['apiVersion'];
-  if (apiVersion == null || apiVersion.value != 'cube-sandbox/v1') {
+  final apiVersion = doc.nodes[kApiVersionKey];
+  if (apiVersion == null || apiVersion.value != kManifestApiVersion) {
     throw ConfigException(
-      '$path:${_lineOf(apiVersion ?? doc)}: apiVersion: must be '
-      '"cube-sandbox/v1", got ${renderValue(apiVersion?.value)}',
+      '$path:${_lineOf(apiVersion ?? doc)}: $kApiVersionKey: must be '
+      '"$kManifestApiVersion", got ${renderValue(apiVersion?.value)}',
     );
   }
 }
@@ -327,21 +328,21 @@ EnvFileDoc parseEnvFile(String text, {required String path}) {
   for (final entry in doc.nodes.entries) {
     final v = entry.key.value;
     if (v is! String ||
-        (v != 'apiVersion' &&
+        (v != kApiVersionKey &&
             v != 'description' &&
             v != 'pass' &&
             v != 'inject')) {
       throw ConfigException(
         '$path:${_lineOf(entry.key)}: ${renderValue(v)}: '
-        'unknown key (allowed: [apiVersion, description, inject, pass])',
+        'unknown key (allowed: [$kApiVersionKey, description, inject, pass])',
       );
     }
   }
-  final apiVersion = doc.nodes['apiVersion'];
-  if (apiVersion == null || apiVersion.value != 'cube-sandbox/v1') {
+  final apiVersion = doc.nodes[kApiVersionKey];
+  if (apiVersion == null || apiVersion.value != kManifestApiVersion) {
     throw ConfigException(
-      '$path:${_lineOf(apiVersion ?? doc)}: apiVersion: must be '
-      '"cube-sandbox/v1", got ${renderValue(apiVersion?.value)}',
+      '$path:${_lineOf(apiVersion ?? doc)}: $kApiVersionKey: must be '
+      '"$kManifestApiVersion", got ${renderValue(apiVersion?.value)}',
     );
   }
   final maps = parseEnvMaps(

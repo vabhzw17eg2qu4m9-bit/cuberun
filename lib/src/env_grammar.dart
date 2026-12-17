@@ -92,58 +92,68 @@ String checkEnvName(Object? value, String where) {
 /// form. List-or-map, never mixed; duplicates and base-key names refused.
 Map<String, String> parsePassNode(Object? node, String where) {
   if (node == null) return const {};
-  final pass = <String, String>{};
-  if (node is YamlList) {
-    for (var i = 0; i < node.length; i++) {
-      final item = node.nodes[i];
-      final value = item.value;
-      if (value is YamlMap) {
-        // Mixed: a map item inside the shorthand list. Name the key.
-        final key = value.keys.isNotEmpty ? value.keys.first : value;
-        throw ConfigException(
-          '$where: pass: is a list or a map, never mixed '
-          '(map item ${renderValue(key)} at index $i)',
-        );
-      }
-      final name = checkEnvName(value, '$where[$i]');
-      if (isBaseEnvName(name)) {
-        throw ConfigException(
-          '$where[$i]: pass may not name a base key ($name) on either side',
-        );
-      }
-      if (pass.containsKey(name)) {
-        throw ConfigException('$where[$i]: duplicate pass name $name');
-      }
-      pass[name] = name; // shorthand: identity mapping
-    }
-    return pass;
-  }
-  if (node is YamlMap) {
-    for (final entry in node.nodes.entries) {
-      final sandbox = checkEnvName(entry.key.value, '$where (sandbox side)');
-      if (isBaseEnvName(sandbox)) {
-        throw ConfigException(
-          '$where: pass may not name a base key ($sandbox) on the sandbox side',
-        );
-      }
-      final host = checkEnvName(
-        entry.value.value,
-        '$where.$sandbox (host side)',
-      );
-      if (isBaseEnvName(host)) {
-        throw ConfigException(
-          '$where.$sandbox: pass may not name a base key ($host) on the host side',
-        );
-      }
-      // Duplicate sandbox names are caught by the yaml loader (duplicate key)
-      // before we get here, so no intra-map duplicate check is needed.
-      pass[sandbox] = host;
-    }
-    return pass;
-  }
+  if (node is YamlList) return _parsePassList(node, where);
+  if (node is YamlMap) return _parsePassMap(node, where);
   throw ConfigException(
     '$where: pass must be a list or a map, got ${node.runtimeType}',
   );
+}
+
+/// The shorthand list form: `[FOO]` ≡ `FOO: FOO` (identity mapping).
+Map<String, String> _parsePassList(YamlList node, String where) {
+  final pass = <String, String>{};
+  for (var i = 0; i < node.length; i++) {
+    final name = _shorthandItemName(node.nodes[i].value, where, i);
+    if (pass.containsKey(name)) {
+      throw ConfigException('$where[$i]: duplicate pass name $name');
+    }
+    pass[name] = name;
+  }
+  return pass;
+}
+
+/// One shorthand list item's name: a map item inside the list is the
+/// mixed form — refused, naming the key; then the charset and base-key
+/// rules apply.
+String _shorthandItemName(Object? value, String where, int i) {
+  if (value is YamlMap) {
+    // Mixed: a map item inside the shorthand list. Name the key.
+    final key = value.keys.isNotEmpty ? value.keys.first : value;
+    throw ConfigException(
+      '$where: pass: is a list or a map, never mixed '
+      '(map item ${renderValue(key)} at index $i)',
+    );
+  }
+  final name = checkEnvName(value, '$where[$i]');
+  if (isBaseEnvName(name)) {
+    throw ConfigException(
+      '$where[$i]: pass may not name a base key ($name) on either side',
+    );
+  }
+  return name;
+}
+
+/// The explicit map form: SANDBOX_NAME: HOST_NAME. Duplicate sandbox
+/// names are caught by the yaml loader (duplicate key) before we get here,
+/// so no intra-map duplicate check is needed.
+Map<String, String> _parsePassMap(YamlMap node, String where) {
+  final pass = <String, String>{};
+  for (final entry in node.nodes.entries) {
+    final sandbox = checkEnvName(entry.key.value, '$where (sandbox side)');
+    if (isBaseEnvName(sandbox)) {
+      throw ConfigException(
+        '$where: pass may not name a base key ($sandbox) on the sandbox side',
+      );
+    }
+    final host = checkEnvName(entry.value.value, '$where.$sandbox (host side)');
+    if (isBaseEnvName(host)) {
+      throw ConfigException(
+        '$where.$sandbox: pass may not name a base key ($host) on the host side',
+      );
+    }
+    pass[sandbox] = host;
+  }
+  return pass;
 }
 
 /// Parses an `inject:` node into {NAME: scalar value}. The injectable base
