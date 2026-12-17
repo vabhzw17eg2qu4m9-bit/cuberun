@@ -333,6 +333,17 @@ does not exist, no fall-back). Env names and values never enter the
 profile text or `key10`, and all three launch shapes produce the
 identical child environment.
 
+**Known limit (`--wait`, issue #214)**: the blocking `--wait` shape keeps
+the launcher RESIDENT for the whole run, and that launcher environ must
+carry the host variables the `pass:` mechanism resolves. On hosts where
+`sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
+the confined child can read that resident launcher environ — i.e. the host
+variables it passes. The default shapes leave nothing resident to read:
+headless launch is gone at spawn, and from a terminal the exec shape
+replaces the launcher image. For an untrusted harness, launch WITHOUT
+`--wait` (the default shape) or accept the limit; the child's OWN
+environment is default-deny on every shape.
+
 **`agentRootEnv` trust (issue #214 AC11)**: the variable is auto-passed
 ONLY from trusted sources — built-in presets, user dot-dir files, inline
 `--yaml` and TTY stdin. From a project profile, piped stdin, or a

@@ -105,6 +105,13 @@ Invariants:
   only; the child env is default-deny (#214) — constructed per launch from
   the pinned base set plus explicit `pass:`/`inject:` grants, never
   inherited, never logged.
+- **`--wait` env limit (#214):** the blocking shape keeps the launcher
+  resident, and its environ must carry the host variables `pass:` resolves;
+  on hosts where `sysctl(KERN_PROCARGS2)` returns the environ of a
+  non-platform ancestor the confined child can read that resident launcher
+  environ. The default shapes leave no resident launcher environ (headless
+  launch is gone at spawn; the tty exec shape replaces the launcher image)
+  — for an untrusted harness, launch without `--wait` or accept the limit.
 - **Signal faithfulness:** under `--wait`, a child killed by signal n
   ⇒ launcher exits `128 + n` (POSIX; the PoC's hard-coded 143 is
   generalized). In the default spawn-and-exit mode the terminal owns

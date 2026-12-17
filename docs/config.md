@@ -458,6 +458,16 @@ the tty exec shape via `execve` on the absolute backend path with an
 explicit envp. There is no inheritance path and no residue; an execve
 failure is fail-closed 126.
 
+**Known limit (`--wait`, issue #214)**: the blocking shape keeps the
+launcher resident for the whole run, and the launcher environ must carry
+the host variables `pass:` resolves. On hosts where
+`sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
+the confined child can read that resident launcher environ — the host
+variables it passes. The default shapes have no resident launcher to read:
+headless launch is gone at spawn, the tty exec shape replaces the launcher
+image. For an untrusted harness, launch without `--wait` or accept the
+limit; the child's own environment stays default-deny on every shape.
+
 ## Env knobs
 
 Colon-separated path lists, `~` expanded, empty entries dropped:

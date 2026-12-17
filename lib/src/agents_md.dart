@@ -244,6 +244,16 @@ variable means the name does not exist. Env names and values never enter
 the SBPL text or `key10`: env rides the launch, not the cache key, and
 all three launch shapes produce the identical child environment.
 
+Known limit (`--wait`): the blocking shape keeps the launcher resident for
+the whole run, and its environ must carry the host variables `pass:`
+resolves. On hosts where `sysctl(KERN_PROCARGS2)` returns the environ of a
+non-platform ancestor, the confined child can read that resident launcher
+environ — the host variables it passes. The default shapes leave nothing
+resident to read (headless launch is gone at spawn; the tty exec shape
+replaces the launcher image). For an untrusted harness, launch WITHOUT
+`--wait` or accept the limit; the child's own environment is
+default-deny on every shape.
+
 ## Safety
 
 - Never hand-edit a staged cache profile (`harness-<key10>.sb`) or its

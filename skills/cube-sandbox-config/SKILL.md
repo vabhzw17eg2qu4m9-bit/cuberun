@@ -163,5 +163,11 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    names-only stderr note, and no `pass:`/`inject:` entry from any source
    may target its name (exit 2). Env names/values never touch the staged
    profile key.
+   Known limit (`--wait`, issue #214): the blocking shape keeps the launcher
+   resident, and its environ must carry the host variables `pass:` resolves;
+   on hosts where `sysctl(KERN_PROCARGS2)` returns the environ of a
+   non-platform ancestor the confined child can read that launcher environ.
+   The default shapes leave no resident launcher environ — for an untrusted
+   harness, launch without `--wait` or accept the limit.
 10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.

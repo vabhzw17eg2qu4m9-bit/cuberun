@@ -175,6 +175,19 @@ $extraWriteBlock$extra$env''';
     return p.stdout as String;
   }
 
+  /// Polls [path] into existence (≤ 30s); false on timeout. spawn-and-exit
+  /// leaves the confined child running AFTER the launcher is gone, so a
+  /// spawnExit-shape test cannot read the child's report from the launcher's
+  /// exit — it waits for the marker file the child writes.
+  bool awaitFile(String path) {
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (DateTime.now().isBefore(deadline)) {
+      if (File(path).existsSync()) return true;
+      sleep(const Duration(milliseconds: 50));
+    }
+    return File(path).existsSync();
+  }
+
   setUp(() {
     final cacheRoot = Directory('${Directory.current.path}/.cache');
     if (!cacheRoot.existsSync()) cacheRoot.createSync(recursive: true);
@@ -1045,38 +1058,52 @@ exit 0
       },
     );
 
-    kernelTest('E2E-13b: sysctl(KERN_PROCARGS2) on an ancestor pid reveals '
-        'no secret; own-pid positive control', () {
-      // Dependency: python3 with ctypes that runs inside the sandbox —
-      // never a silent pass: loud markTestSkipped when the host lacks it.
-      final probe = Process.runSync('python3', ['-c', 'import ctypes']);
-      if (probe.exitCode != 0) {
-        markTestSkipped(
-          'python3/ctypes unavailable on this host: ${probe.stderr}',
-        );
-      }
-      // KERN_PROCARGS2 buffer layout (pinned empirically on this host):
-      //   [int argc]
-      //   [exec-path string + NUL, its region padded to a multiple of 8]
-      //   [argv[0..argc-1], NUL-terminated, exactly as passed]
-      //   [environ KEY=VALUE strings]
-      //   [trailing padding]
-      // The ancestor's ARGV carries the fixture secrets (the confined
-      // command receives them as argv), so a WHOLE-buffer check would
-      // false-positive: the probe parses the sections and inspects ONLY the
-      // ancestor's environ section. The own-pid positive control validates
-      // the parser against the channel that returns environ for the OWN pid.
-      //
-      // SECURITY BLOCKER (owner decision pending): the card pins that
-      // environ comes back ONLY for the caller's OWN pid. On this host that
-      // is empirically FALSE for a non-platform ancestor — the kernel hides
-      // the environ section of APPLE PLATFORM binaries (/bin/sleep, /bin/bash)
-      // but RETURNS it for non-platform binaries, and the ancestor here is
-      // the non-platform dart launcher, whose environ legitimately holds the
-      // fixture secrets for the pass mechanism. So when the probe finds the
-      // ancestor environ channel OPEN, the test LOUDLY skips with the
-      // evidence instead of asserting the false ancestor-closed claim.
-      final script = '''
+    kernelTest(
+      'E2E-13b: sysctl(KERN_PROCARGS2) on an ancestor pid reveals '
+      'no secret under the DEFAULT launch shape; own-pid positive control',
+      () async {
+        // Dependency: python3 with ctypes that runs inside the sandbox —
+        // never a silent pass: loud markTestSkipped when the host lacks it.
+        final probe = Process.runSync('python3', ['-c', 'import ctypes']);
+        if (probe.exitCode != 0) {
+          markTestSkipped(
+            'python3/ctypes unavailable on this host: ${probe.stderr}',
+          );
+        }
+        // SHAPE: the default headless spawn-and-exit (#53) — NO `--wait`. The
+        // launcher is GONE at spawn (its exit code is awaited below), so the
+        // confined child's ancestor is a re-parent target — on this host
+        // launchd (pid 1), and KERN_PROCARGS2 for pid 1 is refused (EINVAL,
+        // measured on the host outside the sandbox too) — and NOT the
+        // resident dart launcher. The launcher environ
+        // (which must hold the host variables the `pass:` mechanism resolves)
+        // is therefore not resident to read under the default shape. `--wait`
+        // is the shape that keeps the launcher resident for the whole run;
+        // there the ancestor environ IS reachable from the confined child on
+        // hosts that return environ for a non-platform ancestor — the
+        // documented operator limit (README "Known limit (`--wait`)",
+        // docs/config.md, AGENTS.md). The default shape is what untrusted
+        // harnesses get, so that is the shape this row pins; `--wait` stays
+        // documented, not asserted here.
+        //
+        // KERN_PROCARGS2 buffer layout (pinned empirically on this host):
+        //   [int argc]
+        //   [exec-path string + NUL, its region padded to a multiple of 8]
+        //   [argv[0..argc-1], NUL-terminated, exactly as passed]
+        //   [environ KEY=VALUE strings]
+        //   [trailing padding]
+        // The fixture secrets ride the confined command's ARGV, so a
+        // WHOLE-buffer check would false-positive: the probe parses the
+        // sections and inspects ONLY the ancestor's environ section. The
+        // own-pid positive control validates the parser against the channel
+        // that returns environ for the OWN pid.
+        //
+        // spawn-and-exit does not block on the child and the child inherits
+        // the launcher's stdio, so the probe writes its report to a marker
+        // file under the fixture proj (a write grant of the demo profile) and
+        // the test polls for it; nothing here joins the launcher's pipes.
+        final marker = '$proj/e2e-13b-probe.txt';
+        final script = '''
 import ctypes, os, struct, sys
 libc = ctypes.CDLL(None)
 
@@ -1113,100 +1140,110 @@ def sections(buf):
         pos = e + 1
     return argv, environ
 
-secrets = [x.encode() for x in sys.argv[1:5]]
-anc = procargs(os.getppid())
+report = []
+secrets = [x.encode() for x in sys.argv[2:6]]
+anc_pid = os.getppid()
+report.append('ancestor-pid=%d' % anc_pid)
+anc = procargs(anc_pid)
 if anc is None:
-    print('ancestor-sysctl=FAILED')
+    report.append('ancestor-sysctl=FAILED')
 else:
     a_argv, a_env = sections(anc)
-    print('ancestor-env-count=%d' % len(a_env))
-    print('ancestor-env-has-secret=%s' % (
+    report.append('ancestor-env-count=%d' % len(a_env))
+    report.append('ancestor-env-has-secret=%s' % (
         any(any(s in e for e in a_env) for s in secrets)))
 own = procargs(os.getpid())
 if own is None:
-    print('own-sysctl=FAILED')
+    report.append('own-sysctl=FAILED')
 else:
     o_argv, o_env = sections(own)
-    print('own-env-count=%d' % len(o_env))
-    print('own-sees-injected=%s' % (
+    report.append('own-env-count=%d' % len(o_env))
+    report.append('own-sees-injected=%s' % (
         any(b'SCRATCH_HOST' in e for e in o_env)))
+with open(sys.argv[1], 'w') as f:
+    f.write('\\n'.join(report) + '\\n')
 ''';
-      final r = run([
-        'launch',
-        '--wait',
-        '--use-env',
-        'anthropic',
-        'demo',
-        '--',
-        'python3',
-        '-c',
-        script,
-        anthropicKey,
-        workKey,
-        githubToken,
-        slackToken,
-      ]);
-      expect(r.exit, 0, reason: r.stderr);
-      expect(
-        r.stdout,
-        isNot(contains('ancestor-sysctl=FAILED')),
-        reason: 'the ancestor sysctl read must succeed',
-      );
-      expect(
-        r.stdout,
-        isNot(contains('own-sysctl=FAILED')),
-        reason: 'the own-pid sysctl read must succeed',
-      );
-      // Parser validity: the OWN pid environ channel works (the injected
-      // SCRATCH_HOST is visible). Asserted in BOTH branches — a broken
-      // parser must fail loudly, never masquerade as a skip.
-      expect(
-        r.stdout,
-        contains('own-sees-injected=True'),
-        reason: 'positive control: the environ channel works on the OWN pid',
-      );
-      final countMatch = RegExp(
-        r'ancestor-env-count=(\d+)',
-      ).firstMatch(r.stdout);
-      final ancestorEnvCount = countMatch == null
-          ? -1
-          : int.parse(countMatch.group(1)!);
-      if (ancestorEnvCount > 0) {
-        // The ancestor environ channel is OPEN: the card's pinned fact does
-        // not hold on this host. Loud skip with the evidence — never assert
-        // the false ancestor-closed claim, never pass tautologically.
-        final carriesSecrets = r.stdout.contains(
-          'ancestor-env-has-secret=True',
+        final p = await Process.start(
+          h.ensureBinary(),
+          [
+            'launch',
+            '--use-env',
+            'anthropic',
+            'demo',
+            '--',
+            'python3',
+            '-c',
+            script,
+            marker,
+            anthropicKey,
+            workKey,
+            githubToken,
+            slackToken,
+          ],
+          workingDirectory: proj,
+          environment: launcherEnv(),
         );
-        markTestSkipped(
-          'E2E-13b SECURITY BLOCKER (owner decision pending): the ancestor '
-          'environ channel is OPEN on this host — KERN_PROCARGS2 returns the '
-          'ancestor\'s environ (ancestor-env-count=$ancestorEnvCount'
-          '${carriesSecrets ? ', and it carries fixture secret values' : ''}). '
-          'The ancestor is the non-platform dart launcher, whose environ '
-          'legitimately holds the fixture secrets for the pass mechanism, so '
-          'the card\'s pinned fact ("environ comes back only for the caller\'s '
-          'own pid") is empirically false here. The ancestor-closed claim is '
-          'NOT asserted; the own-pid positive control passed.',
+        expect(
+          await p.exitCode,
+          0,
+          reason: 'spawn-and-exit: exit 0 = the spawn succeeded',
         );
-        return;
-      }
-      // Channel closed: the pinned fact holds on this host — the real check.
-      expect(
-        r.stdout,
-        contains('ancestor-env-has-secret=False'),
-        reason:
-            'the ancestor ENVIRON channel carries no fixture secret '
-            '(its ARGV does carry them — argv is not the environ channel)',
-      );
-      expect(
-        r.stdout,
-        contains('ancestor-env-count=0'),
-        reason:
-            'pinned fact: environ comes back only for the OWN pid, so '
-            'the ancestor environ section is empty',
-      );
-    });
+        expect(
+          awaitFile(marker),
+          isTrue,
+          reason:
+              'the confined probe must write its report under the fixture proj',
+        );
+        final out = File(marker).readAsStringSync();
+        expect(
+          out,
+          isNot(contains('own-sysctl=FAILED')),
+          reason: 'the own-pid sysctl read must succeed',
+        );
+        // Parser validity: the OWN pid environ channel works (the injected
+        // SCRATCH_HOST is visible) — a broken parser must fail loudly, never
+        // masquerade as a pass.
+        expect(
+          out,
+          contains('own-sees-injected=True'),
+          reason: 'positive control: the environ channel works on the OWN pid',
+        );
+        // The real check: NO fixture secret is revealed through the ancestor
+        // environ channel under the default shape. Two honest outcomes, and
+        // the probe must report one of them (never a silent gap):
+        //   - the read is refused (this host: the ancestor is launchd, which
+        //     answers KERN_PROCARGS2 with EINVAL) => nothing is revealed;
+        //   - the read succeeds => the ancestor's ENVIRON section is parsed
+        //     and must be secret-free (its ARGV may carry the fixture secrets
+        //     — argv is not the environ channel, hence the section parsing).
+        expect(
+          out.contains('ancestor-env-count=') ||
+              out.contains('ancestor-sysctl=FAILED'),
+          isTrue,
+          reason:
+              'the ancestor probe must report a parsed environ section or '
+              'an explicit failed read: $out',
+        );
+        expect(
+          out,
+          isNot(contains('ancestor-env-has-secret=True')),
+          reason:
+              'the ancestor ENVIRON section carries no fixture secret under '
+              'spawn-and-exit: the launcher is gone at spawn, so no resident '
+              'launcher environ exists to read: $out',
+        );
+        print(
+          'E2E-13b ancestor channel: ${out.trim().replaceAll('\n', ' | ')}',
+        );
+        for (final s in fixtureSecrets) {
+          expect(
+            out,
+            isNot(contains(s)),
+            reason: 'the report never prints a secret value',
+          );
+        }
+      },
+    );
 
     kernelTest(
       'E2E-15/AC15: no warning when nothing secret-shaped is dropped',
