@@ -27,8 +27,11 @@ const _profiles = ['fa', 'pi'];
 /// the token to the confined gh. The token rides the LAUNCHER env
 /// explicitly (host-side pass lookup); the confined child receives it
 /// ONLY via `--use-env gh` — never the ambient merge. The user dot-dir
-/// is the trusted env-set origin (outside every write grant), so the
-/// bare set name `gh` resolves to `<home>/.cube-sandbox/env/gh.yaml`.
+/// is the trusted env-set origin (its opened realpath inside
+/// `~/.cube-sandbox` is trusted EVEN under the tmp write grant the
+/// fixture HOME under systemTemp rides — issue #214 invariant 7 /
+/// AC14 dot-dir write-denies), so the bare set name `gh` resolves to
+/// `<home>/.cube-sandbox/env/gh.yaml`.
 String makeGhHome() {
   final home = Directory.systemTemp.createTempSync('cube-sandbox-ghmx-home-');
   addTearDown(() => home.deleteSync(recursive: true));

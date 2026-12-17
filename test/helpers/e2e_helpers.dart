@@ -88,8 +88,9 @@ RunOut launchCubeSandbox(
 //   resolve chain, EC9). The `providerEnvPresent()` skip guard stays
 //   launcher-side (it reads the AMBIENT env on purpose).
 // - gh_compat_e2e: fixture HOME + env file `pass: [GH_TOKEN,
-//   GITHUB_TOKEN]` (the user dot-dir is trusted — OUTSIDE every write
-//   grant) + `--use-env gh`; the launcher env keeps carrying the token
+//   GITHUB_TOKEN]` (the user dot-dir is trusted for `pass:` via its
+//   opened realpath — even under the tmp write grant the fixture HOME
+//   rides) + `--use-env gh`; the launcher env keeps carrying the token
 //   for the host-side pass lookup.
 // - git_compat_e2e: the fixed identity/dates ride an inject-only env file
 //   under the fixture root (a path item under the tmp write grant may
@@ -146,7 +147,9 @@ bool providerEnvPresent() {
 /// (`apiVersion` + optional `pass:`/`inject:` maps; values are
 /// single-quoted YAML scalars) and returns [path]. Selection shapes:
 /// - a file under a fixture HOME's `.cube-sandbox/env/` picks up by its
-///   bare set name — the trusted user dot-dir, OUTSIDE every write grant;
+///   bare set name — the trusted user dot-dir (trusted for `pass:` via
+///   its opened realpath, EVEN under the tmp write grant the fixture
+///   HOME rides — issue #214 invariant 7 / AC14 dot-dir write-denies);
 /// - a path item anywhere is grant-checked at resolve time: `pass:` under
 ///   a write grant is refused (B10), `inject:` stays allowed.
 /// The file IS the explicit configuration: nothing here may ride the

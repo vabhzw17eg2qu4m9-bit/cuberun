@@ -433,12 +433,19 @@ set-name charset. Token-shape errors → exit 64; unknown set / missing
 file / bad stem → exit 2 naming the argument. `launch`/`show`/`sbpl`/
 `probe` parse and resolve identically; `init` rejects the flag.
 
-Trust boundary: `inject:` is allowed from any source, but a `pass:` from
-a path item is honored ONLY outside every write grant of the run (checked
-on the as-typed path AND the realpath — exit 2 naming the path
-otherwise). A PROJECT-sourced profile may NOT carry `pass:` (exit 2) —
-project profiles receive keys ONLY via `--use-env`. Inline `--yaml` and
-TTY stdin are trusted sources; piped stdin and a `--file` under any write
+Trust boundary: `inject:` is allowed from any source. The USER
+DOT-DIR is trusted for `pass:` (issue #214 invariant 7 alignment): a
+bare `~/.cube-sandbox/env/<name>.yaml` set or a `user` manifest is
+honored when its OPENED realpath lies inside `~/.cube-sandbox` — EVEN
+under a broad write grant, because the AC14 SBPL dot-dir write-denies
+make in-sandbox tampering impossible; the dot-dir is NOT grant-checked
+like PATH items, and a realpath that escapes the dot-dir (a symlink out)
+is refused (exit 2 naming the file). A `pass:` from a PATH item is
+honored ONLY outside every write grant of the run (checked on the
+as-typed path AND the realpath — exit 2 naming the path otherwise). A
+PROJECT-sourced profile may NOT carry `pass:` (exit 2) — project
+profiles receive keys ONLY via `--use-env`. Inline `--yaml` and TTY
+stdin are trusted sources; piped stdin and a `--file` under any write
 grant are not. The same trust verdict governs `agentRootEnv` (issue #214
 AC11): the variable is auto-passed ONLY from a trusted source; for
 project, piped-stdin and under-write-grant `--file` sources it is
@@ -460,7 +467,9 @@ failure is fail-closed 126.
 
 **Known limit (`--wait`, issue #214)**: the blocking shape keeps the
 launcher resident for the whole run, and the launcher environ must carry
-the host variables `pass:` resolves. On hosts where
+the host variables `pass:` resolves. The `probe` verb likewise keeps the
+launcher resident while its diagnostic children run, so the same limit
+applies there. On hosts where
 `sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
 the confined child can read that resident launcher environ — the host
 variables it passes. The default shapes have no resident launcher to read:

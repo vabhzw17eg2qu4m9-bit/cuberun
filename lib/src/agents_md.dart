@@ -229,11 +229,17 @@ on the command line):
 
     cube-sandbox launch --use-env anthropic <profile>
 
-A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`; a path item
-must lie OUTSIDE every write grant to carry `pass:` (a `pass:` under a
-write grant is exit 2; `inject:` stays allowed). A project profile may
-NOT carry `pass:` — its keys arrive ONLY via `--use-env`. The same trust
-verdict governs `agentRootEnv` (issue #214 AC11): it is auto-passed ONLY
+A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`. The user
+dot-dir is trusted for `pass:` (issue #214 invariant 7): a bare set or a
+`user` manifest whose OPENED realpath lies inside `~/.cube-sandbox` is
+honored EVEN under a broad write grant — the AC14 SBPL dot-dir
+write-denies make in-sandbox tampering impossible, so the dot-dir is
+NOT grant-checked like PATH items; a realpath escaping the dot-dir is
+exit 2. A path item must lie OUTSIDE every write grant to carry `pass:`
+(a `pass:` under a write grant is exit 2; `inject:` stays allowed). A
+project profile may NOT carry `pass:` — its keys arrive ONLY via
+`--use-env`. The same trust verdict governs `agentRootEnv` (issue #214
+AC11): it is auto-passed ONLY
 from a trusted source (user dot-dir file, inline manifest); a project
 profile's `agentRootEnv` is ignored (names-only stderr note), and no
 `pass:`/`inject:` entry from any source may target its name (exit 2).
@@ -246,8 +252,10 @@ all three launch shapes produce the identical child environment.
 
 Known limit (`--wait`): the blocking shape keeps the launcher resident for
 the whole run, and its environ must carry the host variables `pass:`
-resolves. On hosts where `sysctl(KERN_PROCARGS2)` returns the environ of a
-non-platform ancestor, the confined child can read that resident launcher
+resolves. The `probe` verb likewise keeps the launcher resident while its
+diagnostic children run, so the same limit applies there. On hosts where
+`sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
+the confined child can read that resident launcher
 environ — the host variables it passes. The default shapes leave nothing
 resident to read (headless launch is gone at spawn; the tty exec shape
 replaces the launcher image). For an untrusted harness, launch WITHOUT

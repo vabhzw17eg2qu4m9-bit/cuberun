@@ -309,9 +309,16 @@ spec:
 
 Reusable env sets live in `~/.cube-sandbox/env/` — one file = one set,
 the set name is the file stem — selected with `--use-env` (repeatable,
-comma-separated set names or `.yaml` paths; a path item may carry
-`pass:` only OUTSIDE every write grant, and a project profile may NOT
-carry `pass:` at all — its keys arrive ONLY via `--use-env`):
+comma-separated set names or `.yaml` paths). Trust (issue #214
+invariant 7): the USER DOT-DIR is trusted for `pass:` — a bare set name
+(and any `user` manifest) is honored when its OPENED realpath lies
+inside `~/.cube-sandbox`, EVEN under a broad write grant, because the
+AC14 SBPL dot-dir write-denies make in-sandbox tampering impossible;
+the dot-dir is NOT grant-checked like PATH items, and a realpath that
+escapes the dot-dir (a symlink out) is still refused (exit 2). A path
+item may carry `pass:` only OUTSIDE every write grant, and a project
+profile may NOT carry `pass:` at all — its keys arrive ONLY via
+`--use-env`):
 
 ```yaml
 # ~/.cube-sandbox/env/anthropic.yaml
@@ -335,7 +342,9 @@ identical child environment.
 
 **Known limit (`--wait`, issue #214)**: the blocking `--wait` shape keeps
 the launcher RESIDENT for the whole run, and that launcher environ must
-carry the host variables the `pass:` mechanism resolves. On hosts where
+carry the host variables the `pass:` mechanism resolves. The `probe` verb
+keeps the launcher resident too while its diagnostic children run, so the
+same limit applies there. On hosts where
 `sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
 the confined child can read that resident launcher environ — i.e. the host
 variables it passes. The default shapes leave nothing resident to read:

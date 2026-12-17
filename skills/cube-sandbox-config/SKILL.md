@@ -157,7 +157,11 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    `.yaml` paths): `cube-sandbox launch --use-env anthropic <name>`. A
    project profile may NOT carry `pass:` — its keys arrive ONLY via
    `--use-env`; a path item's `pass:` is honored only OUTSIDE every write
-   grant. The same trust rule covers `agentRootEnv` (issue #214 AC11): it
+   grant, while a set or `user` manifest inside the trusted
+   `~/.cube-sandbox` dot-dir is honored even under a broad write grant
+   (issue #214 invariant 7: the AC14 SBPL dot-dir write-denies make
+   in-sandbox tampering impossible; a realpath escaping the dot-dir is
+   refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
    is auto-passed ONLY from a trusted source (user dot-dir file, inline
    manifest) — a project profile's `agentRootEnv` is ignored with a
    names-only stderr note, and no `pass:`/`inject:` entry from any source
@@ -165,8 +169,10 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    profile key.
    Known limit (`--wait`, issue #214): the blocking shape keeps the launcher
    resident, and its environ must carry the host variables `pass:` resolves;
-   on hosts where `sysctl(KERN_PROCARGS2)` returns the environ of a
-   non-platform ancestor the confined child can read that launcher environ.
+   the `probe` verb likewise keeps the launcher resident while its
+   diagnostic children run. On hosts where `sysctl(KERN_PROCARGS2)` returns
+   the environ of a non-platform ancestor the confined child can read that
+   launcher environ.
    The default shapes leave no resident launcher environ — for an untrusted
    harness, launch without `--wait` or accept the limit.
 10. **Report.** File touched, keys changed, grants added (rw vs ro),

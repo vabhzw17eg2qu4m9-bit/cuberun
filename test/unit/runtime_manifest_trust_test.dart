@@ -8,13 +8,18 @@ import 'package:test/test.dart';
 /// Issue #214 invariant 7 — the resolve-time trust boundary: a `pass:`
 /// from an untrusted manifest source (project profile D5/B9, piped-stdin
 /// manifest D8/B11, `--file` under a write grant, or a `user`/env-dir
-/// source whose OPENED realpath escapes the trusted dot-dir or sits under
-/// a write grant — issue #214 P1) is refused naming the source; a trusted
-/// kind (preset/inline/TTY) or a `--file` outside every write grant is
-/// honored. And B10: a `--use-env` PATH set under a write grant may not
-/// declare `pass:`. Everything is driven through the public
-/// `resolveRuntime` signature with an explicit [ManifestSourceInfo] /
-/// [EnvSetSelection] — no CLI, no subprocess.
+/// source whose OPENED realpath escapes the trusted dot-dir — or, with
+/// empty dot-dir facts, sits under a write grant; issue #214 P1) is refused
+/// naming the source; a trusted kind (preset/inline/TTY) or a `--file`
+/// outside every write grant is honored. P1 alignment with invariant 7:
+/// a `user` manifest or an envDir-origin env set whose OPENED realpath
+/// lies inside the user dot-dir is trusted for `pass:` EVEN under a broad
+/// write grant — the AC14 SBPL dot-dir write-denies make in-sandbox
+/// tampering impossible. And B10: a `--use-env` PATH set under a write
+/// grant may not declare `pass:` (the PATH grant refusal is unchanged).
+/// Everything is driven through the public `resolveRuntime` signature with
+/// an explicit [ManifestSourceInfo] / [EnvSetSelection] — no CLI, no
+/// subprocess.
 void main() {
   late Directory tmp;
   late String proj;
@@ -47,15 +52,24 @@ spec:
     'ANTHROPIC_API_KEY': 'fixture-anthropic',
   };
 
+  /// hostEnv + TMPDIR = systemTemp: the tmp write grant (realpath($TMPDIR))
+  /// then COVERS the fixture home (created under systemTemp) — the broad-
+  /// grant shape the e2e fixture HOME rides (issue #214 P1 regression).
+  Map<String, String> broadGrantEnv() => {
+    ...hostEnv,
+    'TMPDIR': Directory.systemTemp.path,
+  };
+
   HarnessRuntime resolve({
     required ManifestSourceInfo? manifestSource,
     List<EnvSetSelection> envSets = const [],
+    Map<String?, String?>? env,
   }) => resolveRuntime(
     specWithPass(),
     services: const {},
     cwd: proj,
     home: home,
-    env: hostEnv,
+    env: env ?? hostEnv,
     manifestSource: manifestSource,
     envSets: envSets,
   );
@@ -168,30 +182,29 @@ spec:
       expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
     });
 
-    test(
-      'a user manifest under a write grant is refused (P1: label earns no trust)',
-      () {
-        // cwd is always a write grant: a `user`-LABELLED manifest whose
-        // opened realpath lands under it is refused — the lookup label
-        // never decides trust (issue #214 P1).
-        expect(
-          () => resolve(
-            manifestSource: ManifestSourceInfo(
-              kind: ManifestSourceKind.user,
-              path: '$home/.cube-sandbox/demo.yaml',
-              realPath: '$proj/demo.yaml',
-            ),
+    test('a user manifest under a write grant is refused when the dot-dir '
+        'facts are empty (grant fallback)', () {
+      // The dot-dir does NOT exist (facts empty — its realpath is
+      // unknown), so the verdict falls back to the grant check: the
+      // opened realpath lands under the cwd write grant and is refused —
+      // the lookup label never decides trust (issue #214 P1).
+      expect(
+        () => resolve(
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.user,
+            path: '$home/.cube-sandbox/demo.yaml',
+            realPath: '$proj/demo.yaml',
           ),
-          throwsA(
-            isA<ConfigException>().having(
-              (e) => e.message,
-              'message',
-              allOf(contains('spec.env.pass refused'), contains('demo.yaml')),
-            ),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('spec.env.pass refused'), contains('demo.yaml')),
           ),
-        );
-      },
-    );
+        ),
+      );
+    });
 
     test(
       'a user manifest whose realpath escapes the dot-dir is refused (P1)',
@@ -260,22 +273,31 @@ spec:
       );
     });
 
-    test('the user env/ dir set stays trusted under the same grant', () {
-      Directory('$home/.cube-sandbox/env').createSync(recursive: true);
-      final rt = resolve(
-        manifestSource: null,
-        envSets: [
-          EnvSetSelection(
-            setName: 'work',
-            path: '$home/.cube-sandbox/env/work.yaml',
-            realPath: '$home/.cube-sandbox/env/work.yaml',
-            origin: EnvSetOrigin.envDir,
-            pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
-          ),
-        ],
-      );
-      expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
-    });
+    test(
+      'the user env/ dir set stays trusted under a broad tmp write grant',
+      () {
+        // Issue #214 P1 alignment (invariant 7): the fixture HOME sits under
+        // systemTemp, so the tmp write grant (realpath($TMPDIR)) COVERS the
+        // set — the OPENED realpath inside the user dot-dir is still trusted
+        // for `pass:` (AC14 SBPL dot-dir write-denies make in-sandbox
+        // tampering impossible). This is the gh_compat e2e fixture shape.
+        Directory('$home/.cube-sandbox/env').createSync(recursive: true);
+        final rt = resolve(
+          manifestSource: null,
+          env: broadGrantEnv(),
+          envSets: [
+            EnvSetSelection(
+              setName: 'work',
+              path: '$home/.cube-sandbox/env/work.yaml',
+              realPath: '$home/.cube-sandbox/env/work.yaml',
+              origin: EnvSetOrigin.envDir,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        );
+        expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+      },
+    );
 
     test(
       'a user env file symlinked into the project is refused (P1 mirror)',
@@ -358,6 +380,108 @@ spec:
             (e) => e.message,
             'message',
             allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('issue #214 P1 alignment: the trusted dot-dir beats a broad grant', () {
+    // The fixture home sits under systemTemp, so with TMPDIR in the env the
+    // tmp write grant (realpath($TMPDIR)) covers home AND proj — the broad
+    // shape the e2e fixture HOME rides. The dot-dir trust verdict is the
+    // OPENED realpath alone; the grant check no longer decides for it.
+
+    test('an envDir set symlinked out of the dot-dir is refused even under '
+        'the broad tmp grant', () {
+      Directory('$home/.cube-sandbox/env').createSync(recursive: true);
+      expect(
+        () => resolve(
+          manifestSource: null,
+          env: broadGrantEnv(),
+          envSets: [
+            EnvSetSelection(
+              setName: 'work',
+              path: '$home/.cube-sandbox/env/work.yaml',
+              realPath: '$proj/work.yaml',
+              origin: EnvSetOrigin.envDir,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains('outside the trusted ~/.cube-sandbox/env dot-dir'),
+          ),
+        ),
+      );
+    });
+
+    test('a PATH set under the broad tmp grant is STILL refused (B10 '
+        'unchanged)', () {
+      // PATH items keep the write-grant refusal: the dot-dir trust is the
+      // envDir origin's, never a path item's (issue #214 B10/P1).
+      expect(
+        () => resolve(
+          manifestSource: null,
+          env: broadGrantEnv(),
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '${tmp.path}/leak.yaml',
+              realPath: '${tmp.path}/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('--use-env'),
+              contains('pass: refused'),
+              contains('under a write grant'),
+            ),
+          ),
+        ),
+      );
+    });
+
+    test('a user manifest under the broad tmp grant is honored when its '
+        'realpath is inside the dot-dir', () {
+      Directory('$home/.cube-sandbox').createSync();
+      final rt = resolve(
+        manifestSource: ManifestSourceInfo(
+          kind: ManifestSourceKind.user,
+          path: '$home/.cube-sandbox/demo.yaml',
+          realPath: '$home/.cube-sandbox/demo.yaml',
+        ),
+        env: broadGrantEnv(),
+      );
+      expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+    });
+
+    test('a user manifest symlinked out of the dot-dir is refused even under '
+        'the broad tmp grant', () {
+      Directory('$home/.cube-sandbox').createSync();
+      expect(
+        () => resolve(
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.user,
+            path: '$home/.cube-sandbox/demo.yaml',
+            realPath: '${tmp.path}/outside/demo.yaml',
+          ),
+          env: broadGrantEnv(),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains('outside the trusted ~/.cube-sandbox dot-dir'),
           ),
         ),
       );
