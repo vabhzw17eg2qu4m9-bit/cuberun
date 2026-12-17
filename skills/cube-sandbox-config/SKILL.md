@@ -54,6 +54,13 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    A broken manifest must be caught by you, not at launch time.
 5. **Grants come from the user's request.** Add only the folders the
    user asked for; report exactly what you widened.
+6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
+   `~/.cube-sandbox` are write-denied unconditionally under confinement
+   (issue #214 AC14 — last-match-wins deny, even under a broad `~` write
+   grant). A confined git operation that changes TRACKED files under
+   `<proj>/.cube-sandbox/`, or nested cube-sandbox staging, fails with
+   EPERM by design — do such operations on the host, never inside the
+   profile.
 
 ## Workflow
 
@@ -150,6 +157,11 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    `.yaml` paths): `cube-sandbox launch --use-env anthropic <name>`. A
    project profile may NOT carry `pass:` — its keys arrive ONLY via
    `--use-env`; a path item's `pass:` is honored only OUTSIDE every write
-   grant. Env names/values never touch the staged profile key.
+   grant. The same trust rule covers `agentRootEnv` (issue #214 AC11): it
+   is auto-passed ONLY from a trusted source (user dot-dir file, inline
+   manifest) — a project profile's `agentRootEnv` is ignored with a
+   names-only stderr note, and no `pass:`/`inject:` entry from any source
+   may target its name (exit 2). Env names/values never touch the staged
+   profile key.
 10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.
