@@ -1,43 +1,26 @@
-# AGENTS.md — cuberun agent instructions
+# AGENTS.md
 
-`cube-sandbox` is a macOS kernel-confined launcher for AI coding harnesses. Changes
-to the sandbox profile, env forwarding, trust boundaries, staging, or launcher can
-create secret leaks even when ordinary tests stay green. Every agent working in this
-repository must follow the security checklist.
+cube-sandbox agent rules. Full detail: `docs/security/AGENT_SECURITY_CHECKLIST.md`. Owner explicit signal required for merge/push `main`/tag/release.
 
-**Mandatory:** read and walk
-[`docs/security/AGENT_SECURITY_CHECKLIST.md`](docs/security/AGENT_SECURITY_CHECKLIST.md)
-before declaring any security-sensitive work ready.
+**Process:** repro defect before fix; one writer/cwd or worktree, ≤4 agents; hard-timeout probes, kill `claude`/`sandbox-exec`/`expect` orphans; loud skips only; assign issue, keep `in progress`, comment decisions.
 
-## Quick rules
+**Rules:**
+R1 tool-read files closed to child: profiles/env/`services.yaml`/folder-groups/`.sb`/`.src`; deny r+w as-typed+realpath (`~/.cube-sandbox`, `--file`, `--use-env <path>`).
+R2 child env allow-list: base+trusted `agentRootEnv`+`pass:`+`inject:`; explicit env, `includeParentEnvironment: false`, `execve` envp, no inherit default.
+R3 denies last; grants sorted, never after.
+R4 emitter rejects `"`/newline/NUL in all profile paths.
+R5 project-controlled untrusted: profiles/symlinks/folder names/tracked files/cwd name; no `pass:`/`agentRootEnv`, no secret grants.
+R6 trust opened realpath; absolute before check; open once; as-typed+real.
+R7 fail closed; null≠trusted; absolute backend.
+R8 no secret values in output/errors/show/sbpl/probe/banner/stamp/spawn-log/profile; names only.
+R9 kernel claim needs kernel test+positive control, else "not proven".
+R10 security tests assert `Operation not permitted`, fail if rule removed, no silent skip; mutation-test rules.
+R11 docs state limits; no "impossible/invisible/can never"; limits: non-platform same-user env readable, `inject:` plaintext on disk, no secrets in project profile.
 
-- Default-deny child env: base set + trusted `agentRootEnv` + explicit `pass:` +
-  `inject:` only. No ambient inheritance on any launch shape.
-- Trust is decided by the opened file's realpath, never by lookup label. Make paths
-  absolute before trust checks; open once; check as-typed and real path.
-- Deny rules are the last rules of the SBPL profile. Reject `"`, newline, and NUL in
-  any path interpolated into profile text.
-- Everything the project folder controls is untrusted: project profiles, symlinks,
-  folder names, tracked files, current folder name.
-- Fail closed: non-zero exit, nothing runs, no null-is-trusted default, absolute
-  backend path.
-- No secret value in any output: errors, show, sbpl, probe, banner, stamp, spawn log,
-  profile text. Names only.
-- Kernel statements require kernel tests with positive controls. Security tests must
-  assert `Operation not permitted`, must fail when protection is absent, and must not
-  silently skip.
-- Docs state limits; do not promise "impossible", "invisible", or "can never".
+**Channels (negative test or documented limit):** `extraRead`/`extraWrite`/`extraWritePrefix`, HOME/TMPDIR/project/agentRoot; dot-dir r+w; symlink/hardlink/rename/missing-dir; source trust project/user/`--file`/stdin/inline; relative/`..`/symlink-out/open-once; env shapes exec/spawn/`--wait`/probe/preflight; `sysctl`/`ps`; artifact leaks.
 
-## Gates before ready
+**Pre-commit (`lib/`):** format-check; analyze; non-integration 0 failed/0 skipped; CRAP max<threshold, no N/A; `grep Process.start|run lib/` explicit env+`includeParentEnvironment: false`; `grep readAsString lib/` open-once; `sbpl` preset/`extraWrite: ~`/project `extraRead: ~/.cube-sandbox` → `tail -12` denies last; profile-text input test with `"`; new source/flag PR: can child read/write? can project set?; mutate rule→unit fails; fixture-string scan 0 matches.
 
-- `dart format --set-exit-if-changed .`
-- `dart analyze --fatal-infos`
-- `dart test --exclude-tags integration` (0 failed, 0 skipped)
-- Negative kernel proofs for the touched escape channels (no `LEAK`)
-- CRAP/public-docs gate when `lib/` changes
-- Build smoke: compile, `--version`, `list`, `sbpl fa`, `probe fa`
-- CI analyze/test/integration/build green on the exact head
+**Pre-merge:** integration real macOS, no security skip; kernel proof no `LEAK`; review items closed/limited; issue/docs agree; CI green exact head; clean review+audit; owner signal.
 
-## Merge rule
-
-Never merge, push to `main`, tag, or release without the owner's explicit signal.
+**Docs same change:** README, docs/config, GOAL, SKILL, `agents_md.dart`, `_usage`, docs-contract pins; no inherited-env claims.
