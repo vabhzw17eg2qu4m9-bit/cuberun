@@ -192,15 +192,18 @@ facts at launch:
   path *metadata* stays allowed so `realpath` works, *data* reads do
   not. All writes outside rw. **Network open** (deliberate, Layer 0).
 - **Dot-dir carve-out (issue #214 AC14)** — `<proj>/.cube-sandbox` and
-  `~/.cube-sandbox` are write-denied UNCONDITIONALLY: the deny rules are
-  emitted LAST (Seatbelt is last-match-wins) on the as-typed path AND its
-  realpath, in both macOS spellings, deduped — so the carve-out survives
-  a broad parent grant (`extraWrite: ~`), a same-length grant and a
-  deeper grant (`~/.cube-sandbox/env`); a symlink dot-dir swap is denied
-  too, and a MISSING dot-dir still gets the as-typed rule (the child
-  cannot create it). This protects the trusted user dot-dir and closes
-  the staged-`.sb` swap vector; the launcher itself stages the cache on
-  the host, outside the boundary.
+  `~/.cube-sandbox` are write- AND read-denied UNCONDITIONALLY: the deny
+  rules are emitted LAST (Seatbelt is last-match-wins) on the as-typed
+  path AND its realpath, in both macOS spellings, deduped — so the
+  carve-out survives a broad parent grant (`extraWrite: ~`), a
+  same-length grant and a deeper grant (`~/.cube-sandbox/env`); a
+  symlink dot-dir swap is denied too, and a MISSING dot-dir still gets
+  the as-typed rule (the child cannot create it). No `extraRead`, HOME
+  read grant or rw grant can expose either dot-dir to the confined
+  child — the env files are read host-side before staging, so the child
+  needs no dot-dir reads. This protects the trusted user dot-dir and
+  closes the staged-`.sb` swap vector; the launcher itself stages the
+  cache on the host, outside the boundary.
 - Grants merge **manifest → `--use-*` services → folder groups
   (`--folders`) → env knobs**, first occurrence wins (dedup).
 - Deterministic: same (manifest, machine facts, `--use-*` set) ⇒
@@ -284,8 +287,8 @@ changes the output.
   `~/.ssh` is ungrantable (below), so the failure is a loud auth error,
   never a silent grant. **Known limit (issue #214 AC14/EC12):** a
   confined git operation that changes TRACKED files under
-  `<proj>/.cube-sandbox/` fails with EPERM — the dot-dir write-denies win
-  over every grant — and nested cube-sandbox staging (a launcher run from
+  `<proj>/.cube-sandbox/` fails with EPERM — the dot-dir denies (write-
+  and read-) win over every grant — and nested cube-sandbox staging (a launcher run from
   inside a confined sandbox) fails with EPERM as well; the operator does
   such operations on the host.
 
@@ -437,10 +440,11 @@ Trust boundary: `inject:` is allowed from any source. The USER
 DOT-DIR is trusted for `pass:` (issue #214 invariant 7 alignment): a
 bare `~/.cube-sandbox/env/<name>.yaml` set or a `user` manifest is
 honored when its OPENED realpath lies inside `~/.cube-sandbox` — EVEN
-under a broad write grant, because the AC14 SBPL dot-dir write-denies
-make in-sandbox tampering impossible; the dot-dir is NOT grant-checked
-like PATH items, and a realpath that escapes the dot-dir (a symlink out)
-is refused (exit 2 naming the file). A `pass:` from a PATH item is
+under a broad write grant, because the AC14 SBPL dot-dir denies make
+in-sandbox tampering impossible, and the same rules deny READS, so the
+confined child cannot read the env files either; the dot-dir is NOT
+grant-checked like PATH items, and a realpath that escapes the dot-dir
+(a symlink out) is refused (exit 2 naming the file). A `pass:` from a PATH item is
 honored ONLY outside every write grant of the run (checked on the
 as-typed path AND the realpath — exit 2 naming the path otherwise). A
 PROJECT-sourced profile may NOT carry `pass:` (exit 2) — project

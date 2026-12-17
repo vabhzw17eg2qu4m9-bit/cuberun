@@ -2,21 +2,25 @@ import 'package:cube_sandbox/src/runtime.dart';
 import 'package:cube_sandbox/src/sbpl.dart';
 import 'package:test/test.dart';
 
-/// UT-10 (issue #214, AC14) — the SBPL emitter's dot-dir write-denies,
-/// pure text. The profile denies in-sandbox writes to `~/.cube-sandbox`
-/// and `<proj>/.cube-sandbox` on BOTH the as-typed path AND its realpath,
-/// each in `/` and `/private` spellings (bothSpellingsOf), deduped —
-/// protecting the trusted user dot-dir under a BROAD parent grant
-/// (`extraWrite: ~`), a SAME-LENGTH grant (`~/.cube-sandbox`) and DEEPER
-/// grants (`~/.cube-sandbox/env`).
+/// UT-10 (issue #214, AC14) — the SBPL emitter's dot-dir denies, pure
+/// text. The profile denies in-sandbox writes AND reads to
+/// `~/.cube-sandbox` and `<proj>/.cube-sandbox` on BOTH the as-typed path
+/// AND its realpath, each in `/` and `/private` spellings
+/// (bothSpellingsOf), deduped — the write-denies protect the trusted user
+/// dot-dir under a BROAD parent grant (`extraWrite: ~`), a SAME-LENGTH
+/// grant (`~/.cube-sandbox`) and DEEPER grants (`~/.cube-sandbox/env`);
+/// the read-denies close the secret-dot-dir READ leak: `extraRead:
+/// ~/.cube-sandbox`, `extraWrite: ~` (rw grants read too) or any HOME read
+/// grant must NOT expose the env dot-dir to the confined child.
 ///
 /// Emitter ordering is load-bearing: Seatbelt is last-match-wins and
 /// `_sortKey` sorts by ascending path length — a same-length or longer
-/// allow emitted AFTER a sorted-in deny would WIN. The deny rules are
+/// allow emitted AFTER a sorted-in deny would WIN. The denies are
 /// therefore appended OUTSIDE the general sort as the LAST write rules
-/// (sorted among themselves for determinism). A MISSING directory still
-/// gets the as-typed rule, so the child cannot create it (the emitter is
-/// pure: the runtime carries the fact whether the dir exists or not).
+/// AND the LAST read rules (each sorted among themselves for
+/// determinism). A MISSING directory still gets the as-typed rule, so the
+/// child cannot create it (the emitter is pure: the runtime carries the
+/// fact whether the dir exists or not).
 ///
 /// API contract pinned here: `HarnessRuntime` gains the dot-dir facts
 /// `userDotDir`/`userDotDirReal`/`projDotDir`/`projDotDirReal` (as-typed
@@ -30,11 +34,13 @@ void main() {
     String userDotDirReal = '',
     String projDotDir = '',
     String projDotDirReal = '',
+    List<String> extraRead = const [],
     List<String> extraWrite = const [],
   }) => HarnessRuntime(
     projDir: '/Users/dev/proj',
     agentRoot: '/Users/dev/.pi',
     tmp: '/private/var/folders/ab/T123',
+    extraRead: extraRead,
     extraWrite: extraWrite,
     userDotDir: userDotDir,
     userDotDirReal: userDotDirReal,
@@ -46,9 +52,9 @@ void main() {
   const projDot = '/Users/dev/proj/.cube-sandbox';
 
   /// All deny lines for one path, both spellings (bothSpellingsOf).
-  List<String> denyLines(String path) => [
-    '(deny file-write* (subpath "$path"))',
-    '(deny file-write* (subpath "/private$path"))',
+  List<String> denyLines(String path, String op) => [
+    '(deny $op (subpath "$path"))',
+    '(deny $op (subpath "/private$path"))',
   ];
 
   group('UT-10: as-typed AND realpath, both spellings, deduped', () {
@@ -61,7 +67,10 @@ void main() {
           projDotDirReal: projDot,
         ),
       ).text;
-      for (final line in [...denyLines(userDot), ...denyLines(projDot)]) {
+      for (final line in [
+        ...denyLines(userDot, 'file-write*'),
+        ...denyLines(projDot, 'file-write*'),
+      ]) {
         expect(text, contains(line), reason: 'missing deny: $line');
       }
     });
@@ -78,7 +87,10 @@ void main() {
         ),
       ).text;
       final lines = text.split('\n');
-      for (final line in [...denyLines(userDot), ...denyLines(projDot)]) {
+      for (final line in [
+        ...denyLines(userDot, 'file-write*'),
+        ...denyLines(projDot, 'file-write*'),
+      ]) {
         expect(
           lines.where((l) => l == line),
           hasLength(1),
@@ -150,6 +162,7 @@ void main() {
     test('empty facts emit no dot-dir rules and no empty subpath rule', () {
       final text = emitProfile(rt()).text;
       expect(text, isNot(contains('(deny file-write* (subpath ""))')));
+      expect(text, isNot(contains('(deny file-read* (subpath ""))')));
       expect(
         text.split('\n').where((l) => l.startsWith('(deny file-write*')).length,
         1,
@@ -215,5 +228,180 @@ void main() {
       expect(b.text, a.text);
       expect(b.key10, a.key10);
     });
+  });
+
+  group('UT-10: dot-dir READ-denies close the secret-dot-dir leak', () {
+    test('every dot-dir fact emits its read-deny rules (both spellings)', () {
+      final text = emitProfile(
+        rt(
+          userDotDir: userDot,
+          userDotDirReal: userDot,
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+        ),
+      ).text;
+      for (final line in [
+        ...denyLines(userDot, 'file-read*'),
+        ...denyLines(projDot, 'file-read*'),
+      ]) {
+        expect(text, contains(line), reason: 'missing read-deny: $line');
+      }
+    });
+
+    test('as-typed == realpath DEDUPES (no repeated read rules)', () {
+      final text = emitProfile(
+        rt(
+          userDotDir: userDot,
+          userDotDirReal: userDot,
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+        ),
+      ).text;
+      final lines = text.split('\n');
+      for (final line in [
+        ...denyLines(userDot, 'file-read*'),
+        ...denyLines(projDot, 'file-read*'),
+      ]) {
+        expect(
+          lines.where((l) => l == line),
+          hasLength(1),
+          reason: 'duplicate read-deny rule: $line',
+        );
+      }
+    });
+
+    test('realpath in the /private spelling dedupes with as-typed', () {
+      final text = emitProfile(
+        rt(
+          userDotDir: userDot,
+          userDotDirReal: '/private$userDot',
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+        ),
+      ).text;
+      final lines = text.split('\n');
+      expect(
+        lines.where((l) => l == '(deny file-read* (subpath "$userDot"))'),
+        hasLength(1),
+      );
+      expect(
+        lines.where(
+          (l) => l == '(deny file-read* (subpath "/private$userDot"))',
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a symlinked dot-dir emits BOTH paths for reads too', () {
+      final real = '/Users/dev/dotbackup/.cube-sandbox';
+      final text = emitProfile(
+        rt(userDotDir: userDot, userDotDirReal: real),
+      ).text;
+      expect(text, contains('(deny file-read* (subpath "$userDot"))'));
+      expect(text, contains('(deny file-read* (subpath "/private$userDot"))'));
+      expect(text, contains('(deny file-read* (subpath "$real"))'));
+      expect(text, contains('(deny file-read* (subpath "/private$real"))'));
+    });
+
+    test('a MISSING directory still gets the as-typed read-deny', () {
+      final text = emitProfile(
+        rt(userDotDir: '/Users/dev/.cube-sandbox-gone', userDotDirReal: ''),
+      ).text;
+      expect(
+        text,
+        contains('(deny file-read* (subpath "/Users/dev/.cube-sandbox-gone"))'),
+      );
+      expect(
+        text,
+        contains(
+          '(deny file-read* (subpath "/private/Users/dev/.cube-sandbox-gone"))',
+        ),
+      );
+    });
+
+    test('extraRead parent, same-length AND deeper grants all lose '
+        '(last-match-wins)', () {
+      // /Users/dev (parent, shorter), /Users/dev/.cube-sandbox
+      // (same length), /Users/dev/.cube-sandbox/env (deeper, longer):
+      // the read-denies ride OUTSIDE the read sort as the LAST read
+      // rules, so no read allow can win.
+      final text = emitProfile(
+        rt(
+          userDotDir: userDot,
+          userDotDirReal: userDot,
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+          extraRead: ['/Users/dev', userDot, '$userDot/env'],
+        ),
+      ).text;
+      final lines = text.split('\n');
+      final lastAllowRead = lines.lastIndexWhere(
+        (l) => l.startsWith('(allow file-read*'),
+      );
+      final dotDirReadDenies = lines
+          .where(
+            (l) =>
+                l.startsWith('(deny file-read*') &&
+                (l.contains(userDot) || l.contains(projDot)),
+          )
+          .toList();
+      expect(dotDirReadDenies, isNotEmpty);
+      for (final deny in dotDirReadDenies) {
+        expect(
+          lines.indexOf(deny),
+          greaterThan(lastAllowRead),
+          reason: '$deny must come after EVERY read allow',
+        );
+      }
+      // The read allows themselves are present (the grants are honored
+      // for everything OUTSIDE the dot-dirs).
+      expect(text, contains('(allow file-read* (subpath "/Users/dev"))'));
+      expect(text, contains('(allow file-read* (subpath "$userDot"))'));
+      expect(text, contains('(allow file-read* (subpath "$userDot/env"))'));
+    });
+
+    test('rw grants (extraWrite reads too) cannot expose a dot-dir', () {
+      // extraWrite: ~ is a HOME-wide rw grant — reads ride with it, but
+      // the dot-dir read-denies still ride last.
+      final text = emitProfile(
+        rt(
+          userDotDir: userDot,
+          userDotDirReal: userDot,
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+          extraWrite: ['/Users/dev'],
+        ),
+      ).text;
+      expect(text, contains('(allow file-read* (subpath "/Users/dev"))'));
+      final lines = text.split('\n');
+      final lastAllowRead = lines.lastIndexWhere(
+        (l) => l.startsWith('(allow file-read*'),
+      );
+      expect(
+        lines.indexOf('(deny file-read* (subpath "$userDot"))'),
+        greaterThan(lastAllowRead),
+      );
+      expect(
+        lines.indexOf('(deny file-read* (subpath "$projDot"))'),
+        greaterThan(lastAllowRead),
+      );
+    });
+
+    test(
+      'read-denies are deterministic: identical facts => identical bytes',
+      () {
+        HarnessRuntime facts() => rt(
+          userDotDir: userDot,
+          userDotDirReal: '/Users/dev/dotbackup/.cube-sandbox',
+          projDotDir: projDot,
+          projDotDirReal: projDot,
+          extraRead: ['/Users/dev'],
+        );
+        final a = emitProfile(facts());
+        final b = emitProfile(facts());
+        expect(b.text, a.text);
+        expect(b.key10, a.key10);
+      },
+    );
   });
 }

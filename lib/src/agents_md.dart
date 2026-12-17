@@ -283,15 +283,17 @@ harness; the child's own environment is default-deny on every shape.
 - Do not edit a manifest, services.yaml or folders.yaml while a confined
   session launched from it is running.
 - Run `cube-sandbox clean` between sessions.
-- `<project>/.cube-sandbox` and `~/.cube-sandbox` are write-denied under
-  confinement (issue #214 AC14): the deny rules ride last
-  (last-match-wins), on the as-typed path AND its realpath, in both macOS
-  spellings — the carve-out holds even under a broad `~` write grant,
-  and a symlink dot-dir swap is denied too. A confined git operation that
-  changes TRACKED files under the project dot-dir, or nested
-  cube-sandbox staging, fails with EPERM by design (issue #214 EC12) —
-  the operator does such operations on the host, never inside the
-  profile.
+- `<project>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
+  read-denied under confinement (issue #214 AC14): the deny rules ride
+  last (last-match-wins), on the as-typed path AND its realpath, in both
+  macOS spellings — the carve-out holds even under a broad `~` write
+  grant, under `extraRead` or HOME read grants (the confined child can
+  never read the env dot-dir; env files are read host-side before
+  staging), and a symlink dot-dir swap is denied too. A confined git
+  operation that changes TRACKED files under the project dot-dir, or
+  nested cube-sandbox staging, fails with EPERM by design (issue #214
+  EC12) — the operator does such operations on the host, never inside
+  the profile.
 - `~/.ssh`, `~/.gnupg` and `~/Library/Keychains` are NEVER grantable —
   from any source (manifest, catalog, services.yaml, folders.yaml, env
   knobs). ssh remotes under confinement fail loudly by design.

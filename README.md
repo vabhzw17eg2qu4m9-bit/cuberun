@@ -41,13 +41,16 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
   harness state root, `realpath($TMPDIR)`, `CUBE_SANDBOX_EXTRA_WRITE`
   and folder groups (`--folders`) write grants, `/dev/null`, `/dev/fd`.
 - **Dot-dir carve-out (issue #214 AC14)** — the project dir is rw, but
-  `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write-DENIED
-  unconditionally: the deny rules ride LAST (Seatbelt is
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
+  read-DENIED unconditionally: the deny rules ride LAST (Seatbelt is
   last-match-wins) on both the as-typed path and its realpath, in both
   macOS spellings — the carve-out holds even under a broad parent grant
   (`extraWrite: ~`), a same-length grant or a deeper grant
-  (`~/.cube-sandbox/env`), and a symlink swap is denied too. The
-  launcher stages the cache on the HOST, outside the boundary.
+  (`~/.cube-sandbox/env`), and a symlink swap is denied too. No
+  `extraRead`, HOME read grant or rw grant can expose the dot-dir to the
+  confined child — the env files are read host-side before staging, so
+  the child needs no dot-dir reads. The launcher stages the cache on the
+  HOST, outside the boundary.
 - **Reads of user data denied** — curated deny roots (`/Users`,
   `/private/var`, `/Volumes`, `/Network`, `/home`, `/net`, BOTH macOS
   spellings) with metadata re-allows so path resolution lives; system
@@ -313,7 +316,9 @@ comma-separated set names or `.yaml` paths). Trust (issue #214
 invariant 7): the USER DOT-DIR is trusted for `pass:` — a bare set name
 (and any `user` manifest) is honored when its OPENED realpath lies
 inside `~/.cube-sandbox`, EVEN under a broad write grant, because the
-AC14 SBPL dot-dir write-denies make in-sandbox tampering impossible;
+AC14 SBPL dot-dir denies make in-sandbox tampering impossible — and the
+same rules deny READS, so the confined child cannot read the env files
+either (no `extraRead` or HOME grant exposes the dot-dir);
 the dot-dir is NOT grant-checked like PATH items, and a realpath that
 escapes the dot-dir (a symlink out) is still refused (exit 2). A path
 item may carry `pass:` only OUTSIDE every write grant, and a project

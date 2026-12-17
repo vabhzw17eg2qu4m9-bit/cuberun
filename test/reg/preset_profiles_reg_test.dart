@@ -101,12 +101,14 @@ void main() {
     // key10 is unchanged by the fix. #214 note: the unconditional
     // dot-dir write-denies (AC14) change every key10 ONCE — the pins
     // are re-pinned to the new text in the same change (EC15: old
-    // harness-*.sb files stay until `cube-sandbox clean`).
-    expect(claude.key10, '687cfb2bb5');
-    expect(claudeDesktop.key10, '4e203b0153');
-    expect(fa.key10, 'aa2d0da1e8');
-    expect(omp.key10, '2f3d7c0d2a');
-    expect(pi.key10, 'aa82a7ca77');
+    // harness-*.sb files stay until `cube-sandbox clean`). The dot-dir
+    // READ-denies (AC14 read-leak fix) change every key10 once again —
+    // re-pinned here in the same change.
+    expect(claude.key10, '8977e91229');
+    expect(claudeDesktop.key10, '30f7de3f3a');
+    expect(fa.key10, '706de1c5b3');
+    expect(omp.key10, 'dfffbb295b');
+    expect(pi.key10, '065d121980');
   });
 
   test('identical facts => identical text, always', () {
@@ -252,6 +254,52 @@ void main() {
           reason:
               'the dot-dir denies must come AFTER every write allow '
               '(emitted outside the sort, as the last write rules)',
+        );
+      });
+
+      test('AC14 (#214): dot-dir READ-denies are the LAST read rules', () {
+        // The secret-dot-dir read leak (issue #214): extraRead,
+        // extraWrite (rw grants read too) and HOME read grants must NOT
+        // expose ~/.cube-sandbox / <proj>/.cube-sandbox to the confined
+        // child. Same emission shape as the write-denies: OUTSIDE the
+        // general read sort, as the LAST read rules (sorted among
+        // themselves), both spellings, deduped.
+        final dotDirs = [
+          '/Users/dev/.cube-sandbox',
+          '/private/Users/dev/.cube-sandbox',
+          '/Users/dev/proj/.cube-sandbox',
+          '/private/Users/dev/proj/.cube-sandbox',
+        ];
+        final lines = text.split('\n');
+        for (final p in dotDirs) {
+          expect(
+            text,
+            contains('(deny file-read* (subpath "$p"))'),
+            reason: 'dot-dir read-deny missing for $p',
+          );
+        }
+        final lastAllowRead = lines.lastIndexWhere(
+          (l) => l.startsWith('(allow file-read*'),
+        );
+        final firstDotDirReadDeny = lines.indexWhere(
+          (l) =>
+              l.startsWith('(deny file-read*') &&
+              dotDirs.any((d) => l.contains('"$d"')),
+        );
+        expect(
+          firstDotDirReadDeny,
+          greaterThan(lastAllowRead),
+          reason:
+              'the dot-dir read-denies must come AFTER every read allow '
+              '(emitted outside the sort, as the last read rules)',
+        );
+        // No read allow may ride AFTER the first dot-dir read-deny.
+        expect(
+          lines
+              .sublist(firstDotDirReadDeny)
+              .where((l) => l.startsWith('(allow file-read*')),
+          isEmpty,
+          reason: 'the dot-dir read-denies are the FINAL read rules',
         );
       });
 

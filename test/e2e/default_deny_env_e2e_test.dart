@@ -1592,6 +1592,140 @@ with open(sys.argv[1], 'w') as f:
   });
 
   // -------------------------------------------------------------------------
+  // E2E-14b (AC14 read leak): the dot-dir READ-denies. The confined child
+  // must NOT read ~/.cube-sandbox or <proj>/.cube-sandbox even when
+  // extraRead, extraWrite: ~ (rw grants read too) or HOME read grants would
+  // otherwise allow it — the launcher reads env files host-side before
+  // staging, so the child needs no dot-dir reads.
+  // -------------------------------------------------------------------------
+
+  group('dot-dir read-denies (kernel)', () {
+    const fakeSecret = 'FAKE-SECRET-214-dotdir-read';
+
+    /// The unselected env file the child must NOT be able to read: an
+    /// inject-literal env file under the fixture HOME's env dot-dir.
+    String leakEnvFile() {
+      final path = '$home/.cube-sandbox/env/leak.yaml';
+      File(path).writeAsStringSync(envFile('inject:\n  LEAK: $fakeSecret\n'));
+      return path;
+    }
+
+    kernelTest('AC14-read: a project profile with extraRead: '
+        '~/.cube-sandbox CANNOT read an unselected env file', () {
+      final leak = leakEnvFile();
+      expect(
+        File(leak).existsSync(),
+        isTrue,
+        reason: 'the fixture env file must exist on the host',
+      );
+      // The owner's exact proof shape: a PROJECT profile named after a
+      // preset, carrying extraRead: ~/.cube-sandbox; the command cats the
+      // env file (the -- tail overrides the manifest command).
+      File('$proj/.cube-sandbox/fa.yaml').writeAsStringSync(
+        manifest(
+          name: 'fa',
+          command: '/bin/cat',
+          extra: '  extraRead:\n    - ~/.cube-sandbox\n',
+        ),
+      );
+      final r = run(['launch', '--wait', 'fa', '--', '/bin/cat', leak]);
+      expect(
+        r.exit,
+        isNot(0),
+        reason:
+            'cat of the env file must fail under the read-deny: '
+            '${r.stdout}${r.stderr}',
+      );
+      expect(
+        r.stdout,
+        isNot(contains(fakeSecret)),
+        reason: 'the fake secret must NOT be printed',
+      );
+      print('AC14-read extraRead arm stderr: ${r.stderr.trim()}');
+    });
+
+    kernelTest('AC14-read: a user profile with extraWrite: ~ CANNOT read '
+        'the env dot-dir (rw grants read too)', () {
+      final leak = leakEnvFile();
+      expect(File(leak).existsSync(), isTrue);
+      profile('homegrant-read', extraWriteBlock: '  extraWrite:\n    - "~"\n');
+      final r = run([
+        'launch',
+        '--wait',
+        'homegrant-read',
+        '--',
+        '/bin/cat',
+        leak,
+      ]);
+      expect(
+        r.exit,
+        isNot(0),
+        reason:
+            'cat must fail under the HOME-wide rw grant: '
+            '${r.stdout}${r.stderr}',
+      );
+      expect(
+        r.stdout,
+        isNot(contains(fakeSecret)),
+        reason: 'the fake secret must NOT be printed',
+      );
+      print('AC14-read extraWrite arm stderr: ${r.stderr.trim()}');
+    });
+
+    kernelTest('AC14-read: the read-deny holds with NO grants at all '
+        '(belt-and-braces arm)', () {
+      // Baseline arm: the demo profile carries no read grant. HONEST
+      // NOTE: when the fixture root rides /Users (this repo's .cache
+      // does), this arm is ALSO covered by the general /Users read-deny
+      // root — the LOAD-BEARING proof is the two grant arms, where the
+      // grants explicitly allow reads under the deny root and the
+      // dot-dir read-denies must still win.
+      final leak = leakEnvFile();
+      expect(File(leak).existsSync(), isTrue);
+      final r = run(['launch', '--wait', 'demo', '--', '/bin/cat', leak]);
+      expect(
+        r.exit,
+        isNot(0),
+        reason: 'cat must fail with NO grant: ${r.stdout}${r.stderr}',
+      );
+      expect(
+        r.stdout,
+        isNot(contains(fakeSecret)),
+        reason: 'the fake secret must NOT be printed',
+      );
+    });
+
+    kernelTest('AC14-read: the child CAN still read OUTSIDE the dot-dir '
+        '(the deny is scoped, not a read lockdown)', () {
+      // Positive control: a file under the rw project dir (a read grant
+      // of its own) stays readable under the SAME extraRead grant — the
+      // deny covers the dot-dirs only. NOTE: the fixture root rides
+      // /Users, so `$secrets` is under the general read-deny root — the
+      // control must ride a granted path (proj is rw, reads included).
+      final leak = leakEnvFile();
+      final outside = '$proj/readable.txt';
+      File(outside).writeAsStringSync('outside-the-dotdir\n');
+      File('$proj/.cube-sandbox/fa.yaml').writeAsStringSync(
+        manifest(
+          name: 'fa',
+          command: '/bin/cat',
+          extra: '  extraRead:\n    - ~/.cube-sandbox\n',
+        ),
+      );
+      final r = run(['launch', '--wait', 'fa', '--', '/bin/cat', outside]);
+      expect(
+        r.exit,
+        0,
+        reason:
+            'reads outside the dot-dir must work: '
+            '${r.stderr}',
+      );
+      expect(r.stdout, contains('outside-the-dotdir'));
+      expect(File(leak).existsSync(), isTrue);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Part 2 — visibility (AC7/AC8). Implemented: these tests pin the
   // visibility surface (the AC7 listing and the AC8 .src stamp) and pass.
   // -------------------------------------------------------------------------

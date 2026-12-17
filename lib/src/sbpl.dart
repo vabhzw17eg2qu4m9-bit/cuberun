@@ -14,7 +14,10 @@
 /// - reads: curated denies over user-data roots (BOTH macOS spellings,
 ///   E2) with metadata re-allows so path resolution lives (a bare
 ///   `(deny file-read*)` makes the SBPL compiler ABORT — E1); system
-///   dirs stay readable by design.
+///   dirs stay readable by design. The dot-dir read-denies (issue #214
+///   AC14) ride LAST: `~/.cube-sandbox` and `<proj>/.cube-sandbox` are
+///   read-denied unconditionally, so no extraRead/HOME/rw grant exposes
+///   the secret env dot-dir to the confined child.
 /// - rules sorted by (path length, verb, kind, path) within each section,
 ///   writes section first — last-match-wins means more specific paths win.
 /// - key10 = first 10 hex of md5(text): identical facts => identical text
@@ -170,31 +173,40 @@ List<_Rule> _readGrantRules(HarnessRuntime runtime) {
   return reads;
 }
 
-/// Dot-dir write-denies (issue #214 AC14): the profile denies in-sandbox
-/// writes to `~/.cube-sandbox` and `<proj>/.cube-sandbox` on BOTH the
-/// as-typed path AND its realpath, each in `/` and `/private` spellings
-/// (bothSpellingsOf), deduped. This protects the trusted user dot-dir under
-/// a BROAD parent grant (`extraWrite: ~`), a SAME-LENGTH grant and DEEPER
-/// grants (`~/.cube-sandbox/env`), and closes the staged-`.sb` swap vector.
-/// A MISSING directory still gets the as-typed rule (the child cannot create
-/// it). Empty facts emit nothing (bare test fixtures).
-List<_Rule> _dotDirDenyRules(HarnessRuntime runtime) {
+/// Dot-dir deny paths (issue #214 AC14): as-typed AND realpath of
+/// `~/.cube-sandbox` and `<proj>/.cube-sandbox`, each expanded to its
+/// `/` and `/private` spellings (bothSpellingsOf), deduped. A MISSING
+/// directory still contributes its as-typed path (the child cannot create
+/// it). Empty facts yield nothing (bare test fixtures).
+List<String> _dotDirDenyPaths(HarnessRuntime runtime) {
   final paths = <String>{
     if (runtime.userDotDir.isNotEmpty) runtime.userDotDir,
     if (runtime.userDotDirReal.isNotEmpty) runtime.userDotDirReal,
     if (runtime.projDotDir.isNotEmpty) runtime.projDotDir,
     if (runtime.projDotDirReal.isNotEmpty) runtime.projDotDirReal,
   };
-  final rules = <_Rule>[];
-  final seen = <String>{};
+  final spelled = <String>{};
   for (final p in paths) {
     for (final sp in bothSpellingsOf(p)) {
-      if (seen.add(sp)) rules.add(_Rule(_Verb.deny, _Kind.subpath, sp));
+      spelled.add(sp);
     }
   }
-  rules.sort(_compare);
-  return rules;
+  return spelled.toList()..sort();
 }
+
+/// Dot-dir denies (issue #214 AC14) — `(deny file-read*` AND
+/// `(deny file-write*` (subpath, both spellings, deduped, sorted among
+/// themselves); the verb is chosen at emit time. The WRITE-denies protect
+/// the trusted user dot-dir under a BROAD parent grant (`extraWrite: ~`),
+/// a SAME-LENGTH grant and DEEPER grants (`~/.cube-sandbox/env`), and
+/// close the staged-`.sb` swap vector. The READ-denies close the
+/// secret-dot-dir READ leak: `extraRead: ~/.cube-sandbox`,
+/// `extraWrite: ~` (rw grants read too) or any HOME read grant must NOT
+/// expose the env dot-dir to the confined child — the launcher reads env
+/// files host-side before staging, so the child needs no dot-dir reads.
+List<_Rule> _dotDirDenyRules(HarnessRuntime runtime) => _dotDirDenyPaths(
+  runtime,
+).map((p) => _Rule(_Verb.deny, _Kind.subpath, p)).toList()..sort(_compare);
 
 /// Emits the deterministic SBPL profile for [runtime].
 SbplProfile emitProfile(HarnessRuntime runtime) {
@@ -209,10 +221,16 @@ SbplProfile emitProfile(HarnessRuntime runtime) {
   for (final r in reads) {
     lines.add(_emit(r, 'file-read*'));
   }
-  // Dot-dir write-denies (AC14): appended OUTSIDE the general rule sort as
-  // the LAST write rules. Seatbelt is last-match-wins and _sortKey sorts by
-  // ascending path length — a same-length or longer allow emitted AFTER a
-  // sorted-in deny would WIN, so these ride last (sorted among themselves).
+  // Dot-dir read-denies (AC14): appended OUTSIDE the general read sort as
+  // the LAST read rules. Seatbelt is last-match-wins and _sortKey sorts by
+  // ascending path length — a same-length or longer read allow (extraRead,
+  // rw grants, HOME grants) emitted AFTER a sorted-in deny would WIN, so
+  // these ride last (sorted among themselves).
+  for (final r in _dotDirDenyRules(runtime)) {
+    lines.add(_emit(r, 'file-read*'));
+  }
+  // Dot-dir write-denies (AC14): likewise appended OUTSIDE the general rule
+  // sort as the LAST write rules, unchanged from the write-deny emission.
   for (final r in _dotDirDenyRules(runtime)) {
     lines.add(_emit(r, 'file-write*'));
   }

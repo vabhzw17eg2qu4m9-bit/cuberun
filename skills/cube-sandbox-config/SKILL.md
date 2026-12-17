@@ -55,12 +55,13 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
 5. **Grants come from the user's request.** Add only the folders the
    user asked for; report exactly what you widened.
 6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
-   `~/.cube-sandbox` are write-denied unconditionally under confinement
-   (issue #214 AC14 — last-match-wins deny, even under a broad `~` write
-   grant). A confined git operation that changes TRACKED files under
-   `<proj>/.cube-sandbox/`, or nested cube-sandbox staging, fails with
-   EPERM by design — do such operations on the host, never inside the
-   profile.
+   `~/.cube-sandbox` are write- AND read-denied unconditionally under
+   confinement (issue #214 AC14 — last-match-wins denies, even under a
+   broad `~` write grant, and no `extraRead` or HOME read grant exposes
+   the env dot-dir to the confined child). A confined git operation that
+   changes TRACKED files under `<proj>/.cube-sandbox/`, or nested
+   cube-sandbox staging, fails with EPERM by design — do such operations
+   on the host, never inside the profile.
 
 ## Workflow
 
@@ -159,9 +160,10 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    `--use-env`; a path item's `pass:` is honored only OUTSIDE every write
    grant, while a set or `user` manifest inside the trusted
    `~/.cube-sandbox` dot-dir is honored even under a broad write grant
-   (issue #214 invariant 7: the AC14 SBPL dot-dir write-denies make
-   in-sandbox tampering impossible; a realpath escaping the dot-dir is
-   refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
+   (issue #214 invariant 7: the AC14 SBPL dot-dir denies — write- AND
+   read-denies — make in-sandbox tampering impossible and keep the env
+   dot-dir unreadable to the confined child; a realpath escaping the
+   dot-dir is refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
    is auto-passed ONLY from a trusted source (user dot-dir file, inline
    manifest) — a project profile's `agentRootEnv` is ignored with a
    names-only stderr note, and no `pass:`/`inject:` entry from any source

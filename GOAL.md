@@ -107,9 +107,10 @@ Invariants:
   inherited, never logged. `pass:` from the trusted USER DOT-DIR
   (`~/.cube-sandbox/**` env sets and user manifests, via the opened
   realpath) is honored even under a broad write grant — the SBPL dot-dir
-  write-denies (AC14) make in-sandbox tampering impossible; PATH items
-  under a write grant are refused, and a realpath escaping the dot-dir is
-  refused.
+  denies (AC14) make in-sandbox tampering impossible, and the same rules
+  deny READS, so `extraRead` or HOME grants never expose the dot-dir to
+  the confined child; PATH items under a write grant are refused, and a
+  realpath escaping the dot-dir is refused.
 - **Operator workflow (#214):** the operator scrubs secret-shaped values
   OUT of the ambient/user environment themselves — the child env is never
   inherited, so secrets left there are dead weight. Sandbox-needed values
@@ -234,12 +235,13 @@ without errors. Exhaustive verb inventory, tiered:
   granted `~/.gitconfig` + `~/.config/gh`; TLS for https remotes needs
   no carve-out at Layer 0 — system dirs (incl. `/etc/ssl` and its
   `/private/etc/ssl` spelling) stay readable by design (E1).
-  Known limit (issue #214, EC12/AC14): the profile write-denies
+  Known limit (issue #214, EC12/AC14): the profile write- AND read-denies
   `<proj>/.cube-sandbox` and `~/.cube-sandbox` unconditionally (dot-dir
   carve-out, last-match-wins), so a confined git operation that changes
   TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
   nested cube-sandbox staging fails with EPERM too — the operator does
-  such operations on the host, never inside the profile.
+  such operations on the host, never inside the profile. The confined
+  child also cannot READ either dot-dir under any grant.
 - **core — gh (with `--use-github`):** auth status · api · repo view ·
   issue/PR read+create · release view — token from `~/.config/gh`.
 - **core — the harnesses themselves:** `pi`, `omp`, `fa` each must
