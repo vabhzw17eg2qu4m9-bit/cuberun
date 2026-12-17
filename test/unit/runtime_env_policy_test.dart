@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:cube_sandbox/src/exceptions.dart';
 import 'package:cube_sandbox/src/harness_manifest.dart';
+import 'package:cube_sandbox/src/launcher.dart' show buildChildEnv;
+import 'package:cube_sandbox/src/paths.dart' show expandTilde;
 import 'package:cube_sandbox/src/presets.dart';
 import 'package:cube_sandbox/src/runtime.dart';
 import 'package:cube_sandbox/src/service_grants.dart'
@@ -150,6 +152,53 @@ $agentRootEnv$envBlock''', sourcePath: 'demo.yaml');
         rt.envPolicy.base.containsKey('MYAGENT_DIR'),
         isFalse,
         reason: 'the auto-pass rides OUTSIDE the base set',
+      );
+    });
+
+    test('an UNTRUSTED source (project) ignores the override (AC11)', () {
+      // Issue #214 AC11 untrusted arm: a project profile is untrusted —
+      // the agentRootEnv override is IGNORED (the granted root stays the
+      // manifest agentRoot), the ignored NAME is carried for the
+      // names-only CLI note, and the child policy carries no NAME
+      // anywhere (base/pass/inject all empty of it).
+      final override = '$home/alt-agent-dir';
+      final rt = resolveRuntime(
+        specWith('', agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+        services: const {},
+        cwd: proj,
+        home: home,
+        env: {...hostEnv, 'MYAGENT_DIR': override},
+        manifestSource: ManifestSourceInfo(
+          kind: ManifestSourceKind.project,
+          path: '$proj/.cube-sandbox/harness.yaml',
+        ),
+      );
+      expect(
+        rt.envPolicy.agentRootEnv,
+        isNull,
+        reason: 'the auto-pass name rides ONLY from a trusted source',
+      );
+      expect(
+        rt.agentRootEnvIgnored,
+        'MYAGENT_DIR',
+        reason: 'the ignored name is carried for the names-only CLI note',
+      );
+      expect(
+        rt.agentRoot,
+        expandTilde('~/.demo', home),
+        reason: 'the granted root is the manifest agentRoot, NOT the override',
+      );
+      expect(rt.agentRoot, isNot(override));
+      expect(rt.envPolicy.base.containsKey('MYAGENT_DIR'), isFalse);
+      expect(rt.envPolicy.pass, isEmpty);
+      expect(rt.envPolicy.inject, isEmpty);
+      expect(
+        buildChildEnv(
+          hostEnv: {...hostEnv, 'MYAGENT_DIR': override},
+          policy: rt.envPolicy,
+        ).containsKey('MYAGENT_DIR'),
+        isFalse,
+        reason: 'AC11: the child env never carries the ignored variable',
       );
     });
 

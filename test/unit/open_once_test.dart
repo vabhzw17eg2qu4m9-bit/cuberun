@@ -1,6 +1,8 @@
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:cube_sandbox/src/open_once.dart';
+import 'package:ffi/ffi.dart';
 import 'package:test/test.dart';
 
 /// UT-11 / AC16 (issue #214, invariant 7) — open-once: every manifest/env
@@ -107,6 +109,120 @@ void main() {
       expect(() => openOnceText(tmp.path), throwsA(isA<FileSystemException>()));
     });
   });
+
+  group(
+    'UT-11: the stat layout the identity compare reads — pinned against '
+    '/usr/bin/stat (the doc comment in lib/src/open_once.dart cites this pin)',
+    () {
+      // open_once.dart reads the identity fields straight out of the stat
+      // buffer through FFI (DynamicLibrary.process() 'stat'): st_dev int32
+      // @0 and st_ino uint64 @8, into a 160-byte buffer. These pins read the
+      // SAME fields through the SAME FFI path and compare them against
+      // /usr/bin/stat -f '%d %i' — the layout claim is empirical, never
+      // assumed. (macOS mode_t is 2 bytes: st_mode sits at @4, st_nlink at
+      // @6, st_ino aligns to @8 — the compare reads st_dev/st_ino only.)
+      final dylib = ffi.DynamicLibrary.process();
+      final stat = dylib
+          .lookupFunction<
+            ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Uint8>),
+            int Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Uint8>)
+          >('stat');
+
+      /// The (st_dev, st_ino) pair open_once compares, read through FFI.
+      ({int dev, int ino}) identityOf(String path) {
+        final pathPtr = path.toNativeUtf8();
+        final buf = calloc<ffi.Uint8>(160); // open_once's buffer size
+        try {
+          expect(stat(pathPtr, buf), 0, reason: 'stat($path)');
+          return (dev: buf.cast<ffi.Int32>()[0], ino: buf.cast<ffi.Int64>()[1]);
+        } finally {
+          calloc.free(buf);
+          calloc.free(pathPtr);
+        }
+      }
+
+      test(
+        'st_dev is int32 @0 and st_ino is uint64 @8; stat writes to byte 143',
+        () {
+          final path = '${tmp.path}/layout.yaml';
+          File(path).writeAsStringSync('apiVersion: cube-sandbox/v1\n');
+
+          final ref = Process.runSync('/usr/bin/stat', ['-f', '%d %i', path]);
+          expect(ref.exitCode, 0, reason: 'stat(1) reads the fixture file');
+          final fields = (ref.stdout as String).trim().split(RegExp(r'\s+'));
+          final devRef = int.parse(fields[0]);
+          final inoRef = int.parse(fields[1]);
+
+          final pathPtr = path.toNativeUtf8();
+          // 256 > open_once's 160-byte buffer: the sentinel scan proves the
+          // kernel stops at byte 143 (struct stat is 144 bytes), so the
+          // 160-byte buffer carries margin and never overruns the heap.
+          final buf = calloc<ffi.Uint8>(256);
+          for (var i = 0; i < 256; i++) {
+            buf[i] = 0xAB;
+          }
+          try {
+            expect(stat(pathPtr, buf), 0, reason: 'stat() on the fixture file');
+            expect(
+              buf.cast<ffi.Int32>()[0], // the int32 at byte 0
+              devRef,
+              reason: 'byte 0 holds st_dev — the field open_once compares',
+            );
+            expect(
+              buf.cast<ffi.Int64>()[1], // the uint64 at byte 8
+              inoRef,
+              reason: 'byte 8 holds st_ino — the field open_once compares',
+            );
+            var lastWritten = -1;
+            for (var i = 0; i < 256; i++) {
+              if (buf[i] != 0xAB) lastWritten = i;
+            }
+            expect(
+              lastWritten,
+              143,
+              reason:
+                  'stat writes up to byte 143 (struct stat is 144 bytes) — '
+                  'the 160-byte buffer in open_once.dart carries margin',
+            );
+          } finally {
+            calloc.free(buf);
+            calloc.free(pathPtr);
+          }
+        },
+        skip: Platform.isMacOS
+            ? false
+            : 'the pin reads the macOS struct stat layout',
+      );
+
+      test(
+        'the identity fields distinguish files: same device, different ino',
+        () {
+          // The symmetric fstat(fd)/stat(realpath) compare reads the
+          // (st_dev, st_ino) pair out of BOTH buffers: two files on one
+          // device share st_dev but NEVER st_ino — the compare cannot
+          // confuse them; the same file read twice yields the identical pair.
+          final a = '${tmp.path}/a.yaml';
+          final b = '${tmp.path}/b.yaml';
+          File(a).writeAsStringSync('a: 1\n');
+          File(b).writeAsStringSync('b: 2\n');
+
+          final idA1 = identityOf(a);
+          final idA2 = identityOf(a);
+          final idB = identityOf(b);
+          expect(idA1, idA2, reason: 'the same file: the identical pair');
+          expect(idA1.dev, idB.dev, reason: 'one device: st_dev is shared');
+          expect(
+            idA1.ino,
+            isNot(idB.ino),
+            reason: 'two files: st_ino differs — the compare separates them',
+          );
+        },
+        skip: Platform.isMacOS
+            ? false
+            : 'the pin reads the macOS struct stat layout',
+      );
+    },
+  );
 
   group(
     'UT-11/AC16: swap storm — every (realPath, bytes) pair is consistent',
