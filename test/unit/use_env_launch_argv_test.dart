@@ -75,7 +75,8 @@ void main() {
         'no greedy parsing', () {
       // launch --use-env anthropic ../secrets/slack.yaml demo -- env
       // => profile is '../secrets/slack.yaml' (not found, exit 2);
-      // 'demo -- env' is the harness argv.
+      // 'demo' is the harness tail; the '-- env' override region stays in
+      // args (the splitLaunchArgv contract pinned by launch_argv_test.dart).
       final s = splitLaunchArgv([
         '--use-env',
         'anthropic',
@@ -89,8 +90,9 @@ void main() {
         'anthropic',
         '../secrets/slack.yaml',
         '--',
+        'env',
       ], reason: 'the path token is the positional profile name');
-      expect(s.tail, ['demo', 'env']);
+      expect(s.tail, ['demo']);
     });
 
     test('bare -- before any profile keeps the command override region', () {

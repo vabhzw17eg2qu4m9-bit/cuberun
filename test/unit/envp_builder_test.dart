@@ -250,9 +250,10 @@ void main() {
           },
         ),
       );
+      // Sorted order: 'ANTHROPIC_API_KEY' precedes 'API_KEY' ('N' < 'P').
       expect(list, [
-        'API_KEY=fixture-anthropic',
         'ANTHROPIC_API_KEY=fixture-anthropic',
+        'API_KEY=fixture-anthropic',
       ]);
     });
   });
