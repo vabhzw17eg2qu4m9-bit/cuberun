@@ -44,6 +44,48 @@ void main() {
     });
   });
 
+  group('lexicalAbsolutize (E2E-14; PR #229 defects 1-2)', () {
+    test('a relative path joins onto the cwd', () {
+      expect(lexicalAbsolutize('set.yaml', '/a/b'), '/a/b/set.yaml');
+      expect(lexicalAbsolutize('./set.yaml', '/a/b'), '/a/b/set.yaml');
+    });
+
+    test('an absolute path keeps its segments', () {
+      expect(lexicalAbsolutize('/x/y.yaml', '/a/b'), '/x/y.yaml');
+    });
+
+    test('.. climbs pop cwd segments', () {
+      expect(
+        lexicalAbsolutize('../outside/set.yaml', '/a/b/proj'),
+        '/a/b/outside/set.yaml',
+      );
+    });
+
+    test('a .. climb at the root is a NO-OP: /.. IS / (PR #229 defect 2)', () {
+      // The old normalizer DOUBLED the root climb (missing continue) and
+      // then kept a surviving literal `..` — both corruptions let the
+      // grant check miss the as-typed spelling while the kernel still
+      // resolved `/..` to `/` (the trust-check bypass).
+      expect(lexicalAbsolutize('../x.yaml', '/a'), '/x.yaml');
+      expect(lexicalAbsolutize('../../../x.yaml', '/a/b/c'), '/x.yaml');
+      expect(lexicalAbsolutize('../../../../x.yaml', '/a/b/c'), '/x.yaml');
+    });
+
+    test('the climb count NEVER changes the normalized spelling', () {
+      // Once the climbs reach the root, extra `..`s are no-ops: every
+      // spelling resolves to the SAME absolute path the kernel sees.
+      const base = '/a/b/c/d.yaml';
+      for (var dots = 3; dots <= 12; dots++) {
+        final item = '${List.filled(dots, '../').join()}a/b/c/d.yaml';
+        expect(
+          lexicalAbsolutize(item, '/x/y/z'),
+          base,
+          reason: '$dots climbs must normalize identically',
+        );
+      }
+    });
+  });
+
   group('parseEnvPathList (env knobs)', () {
     test('null/empty yields empty', () {
       expect(parseEnvPathList(null, '/h'), isEmpty);

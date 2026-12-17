@@ -28,6 +28,8 @@ import 'dart:convert' as convert;
 
 import 'package:crypto/crypto.dart';
 
+import 'exceptions.dart';
+import 'paths.dart' show renderValue;
 import 'runtime.dart';
 import 'service_grants.dart';
 
@@ -87,6 +89,7 @@ int _compare(_Rule a, _Rule b) {
 }
 
 String _emit(_Rule r, String op) {
+  _requireEmitSafePath(r.path);
   if (r.kind == _Kind.bare) {
     return '(${r.verb.name} ${r.metadata ? 'file-read-metadata' : op})';
   }
@@ -96,6 +99,26 @@ String _emit(_Rule r, String op) {
       ? '(prefix "${r.path}")'
       : '(subpath "${r.path}")';
   return '(${r.verb.name} ${r.metadata ? 'file-read-metadata' : op} $filter)';
+}
+
+/// Every rule path rides inside a quoted SBPL literal: a `"` or a newline
+/// would CLOSE the literal early and inject arbitrary rules into the
+/// profile text. Manifest paths are sanitized at parse time (E4), but the
+/// dot-dir REALPATHS come from the filesystem: a folder named
+/// `x"))(allow file-write*)(deny file-write* (subpath "/q` under a
+/// symlinked `.cube-sandbox` would otherwise ride verbatim and hand the
+/// child a bare write-allow (PR #229 defect 4). Same forbidden-character
+/// policy as [sanitizeManifestPath]; fail closed — refuse to emit.
+void _requireEmitSafePath(String path) {
+  if (path.contains('"') ||
+      path.contains('\n') ||
+      path.contains('\r') ||
+      path.contains('\x00')) {
+    throw ConfigException(
+      'sbpl: refusing to emit — a profile path contains a forbidden '
+      'character (quote/newline/NUL): ${renderValue(path)}',
+    );
+  }
 }
 
 /// The emitted profile: deterministic text + its content key.

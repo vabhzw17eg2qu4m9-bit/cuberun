@@ -487,4 +487,112 @@ spec:
       );
     });
   });
+
+  group('PR #229 defect 3: the trust check uses the FINAL agent folder', () {
+    // The widening (`widenToDotParent`) is what the kernel actually grants
+    // rw, so the trust verdict runs against the WIDENED manifest agent
+    // root — a profile inside its own widened grant is under a write grant
+    // and may not carry `pass:`. The agentRootEnv override NEVER decides
+    // trust: it only rides a trusted source's root.
+    HarnessSpec widenedSpec({String agentRootEnv = ''}) =>
+        HarnessSpec.fromYamlText('''
+apiVersion: cube-sandbox/v1
+kind: Harness
+metadata:
+  name: demo
+spec:
+  command: /usr/bin/true
+  agentRoot: ~/.foo/agent
+  widenToDotParent: true
+$agentRootEnv  env:
+    pass:
+      API_KEY: ANTHROPIC_API_KEY
+''', sourcePath: 'demo.yaml');
+
+    test('a --file inside the WIDENED agent root is under a write grant', () {
+      // agentRoot ~/.foo/agent + widening => the granted root is ~/.foo;
+      // the manifest lives at ~/.foo/m.yaml — inside its own grant.
+      expect(
+        () => resolveRuntime(
+          widenedSpec(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.file,
+            path: '$home/.foo/m.yaml',
+            realPath: '$home/.foo/m.yaml',
+          ),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('a --file OUTSIDE the widened agent root is still honored', () {
+      final rt = resolveRuntime(
+        widenedSpec(),
+        services: const {},
+        cwd: proj,
+        home: home,
+        env: hostEnv,
+        manifestSource: ManifestSourceInfo(
+          kind: ManifestSourceKind.file,
+          path: '${tmp.path}/outside-manifest.yaml',
+          realPath: '${tmp.path}/outside-manifest.yaml',
+        ),
+      );
+      expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+      // ~/.foo/agent widened one dot-parent level => ~/.foo.
+      expect(rt.agentRoot, '$home/.foo');
+    });
+
+    test('the agentRootEnv override never RESCUES an untrusted source', () {
+      // The override points elsewhere; the manifest still sits inside the
+      // widened manifest agent root — trust is decided from the manifest
+      // alone, so the pass: stays refused.
+      expect(
+        () => resolveRuntime(
+          widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.file,
+            path: '$home/.foo/m.yaml',
+            realPath: '$home/.foo/m.yaml',
+          ),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('the agentRootEnv override never DECIDES trust either', () {
+      // A file under the OVERRIDE target (but outside the widened manifest
+      // root) stays trusted: the override cannot extend the trust check —
+      // and being trusted, its override is honored for the agent root.
+      final rt = resolveRuntime(
+        widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+        services: const {},
+        cwd: proj,
+        home: home,
+        env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
+        manifestSource: ManifestSourceInfo(
+          kind: ManifestSourceKind.file,
+          path: '$home/alt-agent/m.yaml',
+          realPath: '$home/alt-agent/m.yaml',
+        ),
+      );
+      expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+      expect(rt.agentRoot, '$home/alt-agent');
+      expect(rt.agentRootEnvIgnored, isNull);
+    });
+  });
 }

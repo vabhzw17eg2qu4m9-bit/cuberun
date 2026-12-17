@@ -346,10 +346,16 @@ _resolveForRun(_Opts opts, String verb) async {
   }
   final cwd = io.Directory.current.path;
   final home = io.Platform.environment['HOME'] ?? '/';
+  // PR #229 defect 1: `--file` goes through the SAME lexical absolutization
+  // as --use-env path items (E2E-14, paths.dart): the trust check compares
+  // the as-typed spelling next to the ABSOLUTE write grants, so a relative
+  // spelling like `./agent.yaml` — a symlink under the cwd grant pointing
+  // out of it — can never sneak past the check.
+  final file = opts.file == null ? null : lexicalAbsolutize(opts.file!, cwd);
   final resolved = HarnessResolver(
     cwd: cwd,
     home: home,
-  ).resolve(opts.positional.first, file: opts.file, yaml: yaml);
+  ).resolve(opts.positional.first, file: file, yaml: yaml);
 
   // Env sets (issue #214): selected per run; the flag unused => the env/
   // dir is NEVER read (the lazy contract, mirrored from --folders). PATH

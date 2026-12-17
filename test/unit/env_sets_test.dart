@@ -49,6 +49,28 @@ void main() {
       expect(sets.single.setName, 'set');
     });
 
+    test('a ..-heavy item normalizes identically at EVERY climb count '
+        '(PR #229 defect 2)', () {
+      // The item climbs past the root and back down to the SAME file:
+      // every climb count past the cwd depth must normalize to the same
+      // as-typed absolute path — the grant check compares that spelling
+      // next to the absolute grants, and the old normalizer corrupted it
+      // (doubled, then surviving literal `..`) so the check missed it
+      // while the kernel still resolved the climb.
+      File('$outside/set.yaml').writeAsStringSync(envFile('inject:\n  A: b\n'));
+      final depth = proj.split('/').where((s) => s.isNotEmpty).length;
+      for (var dots = depth; dots <= depth + 5; dots++) {
+        final item = '${List.filled(dots, '../').join()}$outside/set.yaml';
+        final sets = loadEnvSets([item], home: home, cwd: proj);
+        expect(
+          sets.single.path,
+          '$outside/set.yaml',
+          reason: '$dots climbs must normalize to the same absolute path',
+        );
+        expect(sets.single.setName, 'set');
+      }
+    });
+
     test('an absolute item is kept (normalized), still names its stem', () {
       File('$outside/abs.yaml').writeAsStringSync(envFile('inject:\n  A: b\n'));
       final sets = loadEnvSets(['$outside/abs.yaml'], home: home, cwd: proj);

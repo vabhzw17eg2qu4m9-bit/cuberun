@@ -135,7 +135,7 @@ List<EnvSetSelection> loadEnvSets(
       );
     }
     return (
-      path: _resolveAgainstCwd(expanded, cwd),
+      path: lexicalAbsolutize(expanded, cwd),
       setName: stem,
       origin: EnvSetOrigin.path,
     );
@@ -151,29 +151,6 @@ List<EnvSetSelection> loadEnvSets(
     setName: item,
     origin: EnvSetOrigin.envDir,
   );
-}
-
-/// Lexically resolves [path] against [cwd] (E2E-14): a relative path joins
-/// onto [cwd], an absolute path keeps its segments; `.`/`..` are collapsed.
-/// NO symlink resolution — that is the open-once realpath's job; this only
-/// makes the as-typed spelling ABSOLUTE so the write-grant check sees it
-/// next to the absolute grants (a symlink under the cwd grant pointing out
-/// of it is then refused by its as-typed spelling).
-String _resolveAgainstCwd(String path, String cwd) {
-  final joined = path.startsWith('/') ? path : '$cwd/$path';
-  final segments = <String>[];
-  for (final s in joined.split('/')) {
-    if (s.isEmpty || s == '.') continue;
-    if (s == '..') {
-      if (segments.isNotEmpty) {
-        segments.removeLast();
-        continue;
-      }
-      segments.add(s); // a climb at the root stays the root
-    }
-    segments.add(s);
-  }
-  return '/${segments.join('/')}';
 }
 
 String _q(String s) => "'$s'";

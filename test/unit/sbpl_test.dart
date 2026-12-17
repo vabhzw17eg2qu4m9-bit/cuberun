@@ -1,3 +1,4 @@
+import 'package:cube_sandbox/src/exceptions.dart' show ConfigException;
 import 'package:cube_sandbox/src/harness_manifest.dart';
 import 'package:cube_sandbox/src/runtime.dart';
 import 'package:cube_sandbox/src/sbpl.dart';
@@ -339,5 +340,58 @@ void main() {
     final text = emitProfile(rt()).text;
     expect(text.endsWith('\n'), isTrue);
     expect(text, emitProfile(rt()).text);
+  });
+
+  // PR #229 defect 4 — SBPL text injection: a folder name carrying a quote
+  // or newline (e.g. a symlinked `.cube-sandbox` whose realpath is
+  // `x"))(allow file-write*)(deny file-write* (subpath "/q`) would close the
+  // quoted literal early and inject a bare rule. Emit must refuse to emit
+  // such a path (fail closed), never produce injectable text.
+  group('PR #229 defect 4: emit refuses quote/newline paths (no injection)', () {
+    HarnessRuntime rtWithDotDirReal(String real) => HarnessRuntime(
+      projDir: '/Users/dev/proj',
+      agentRoot: '/Users/dev/.pi',
+      tmp: '/private/var/folders/ab/T123',
+      projDotDirReal: real,
+    );
+
+    test('a quoted dot-dir realpath is refused, not emitted', () {
+      const hostile =
+          '/Users/dev/proj/x"))(allow file-write*)(deny file-write* (subpath "/q';
+      expect(
+        () => emitProfile(rtWithDotDirReal(hostile)),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a newline in a write grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a\nb'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a quote in the agent root is refused', () {
+      expect(
+        () => emitProfile(rt(agentRoot: '/Users/dev/a"b')),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a clean dot-dir realpath emits normally (no false positive)', () {
+      final text = emitProfile(
+        rtWithDotDirReal('/Users/dev/proj/.cube-sandbox'),
+      ).text;
+      expect(
+        text,
+        contains('(deny file-read* (subpath "/Users/dev/proj/.cube-sandbox"))'),
+      );
+      expect(
+        text,
+        contains(
+          '(deny file-write* (subpath "/Users/dev/proj/.cube-sandbox"))',
+        ),
+      );
+    });
   });
 }

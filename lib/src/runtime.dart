@@ -434,6 +434,16 @@ HarnessRuntime _resolve(
   // file-under-grant trust check — the override only applies to a TRUSTED
   // source, so it cannot decide trust.
   final baseAgentRoot = expandTilde(spec.agentRoot, home);
+  // PR #229 defect 3: the trust check uses the FINAL agent folder —
+  // dot-parent widening applied — because the widening is what the kernel
+  // actually grants rw; a profile sitting inside its own widened grant
+  // (~/.foo/m.yaml for agentRoot ~/.foo/agent + widenToDotParent) is
+  // under a write grant of this run and may not carry `pass:`. The
+  // agentRootEnv override NEVER decides trust: it only rides a trusted
+  // source's root, and trust is decided here from the manifest alone.
+  final trustAgentRoot = spec.widenToDotParent
+      ? widenToDotParent(baseAgentRoot)
+      : baseAgentRoot;
 
   // --- declarative grants (manifest) + ungrantable check (E10).
   final manifestRead = [for (final p in spec.extraRead) expandTilde(p, home)];
@@ -487,7 +497,7 @@ HarnessRuntime _resolve(
   //     only here; the manifest's source kind + opened realpath decide
   //     whether `pass:`/`agentRootEnv` may be honored.
   final trustWrite = _mergeDistinct([
-    [cwd, baseAgentRoot, tmp],
+    [cwd, trustAgentRoot, tmp],
     manifestWrite,
     grants.write,
     folderWrite,

@@ -18,6 +18,37 @@ String expandTilde(String path, String home) {
 /// Renders a yaml value for error messages: strings quoted, others bare.
 String renderValue(Object? v) => v is String ? '"$v"' : '$v';
 
+/// Lexically resolves [path] against [cwd] (E2E-14): a relative path joins
+/// onto [cwd], an absolute path keeps its segments; `.`/`..` are collapsed.
+/// NO symlink resolution — that is the open-once realpath's job; this only
+/// makes the as-typed spelling ABSOLUTE so the write-grant check sees it
+/// next to the absolute grants (a symlink under the cwd grant pointing out
+/// of it is then refused by its as-typed spelling).
+///
+/// Every collapsed segment is consumed EXACTLY ONCE, and a `..` climb at
+/// the root is a NO-OP: `/..` IS `/` (POSIX). Keeping a literal `..`
+/// segment would corrupt the spelling — the kernel still resolves the
+/// climb to the real location, but the grant check (a string comparison
+/// next to the absolute grants) misses it (PR #229 defect 2: `--use-env`
+/// items with extra `..` climbs went around the trust check through
+/// exactly that — first via a DOUBLED root `..`, then via a surviving
+/// one). Shared by `--use-env` path items and `--file` (one spelling per
+/// concept).
+String lexicalAbsolutize(String path, String cwd) {
+  final joined = path.startsWith('/') ? path : '$cwd/$path';
+  final segments = <String>[];
+  for (final s in joined.split('/')) {
+    if (s.isEmpty || s == '.') continue;
+    if (s == '..') {
+      if (segments.isNotEmpty) segments.removeLast();
+      // A climb at the root stays the root: no segment added, none popped.
+      continue;
+    }
+    segments.add(s);
+  }
+  return '/${segments.join('/')}';
+}
+
 void _requireNonEmpty(String p, String where) {
   if (p.trim().isEmpty) {
     throw ConfigException('$where: must be a non-empty path');

@@ -210,6 +210,41 @@ facts at launch:
   byte-identical profile text and the same `key10` content id; any
   grant change ⇒ different `key10`.
 
+### Dot-dir carve-out limits: path-based denies (hardlinks, renames)
+
+The carve-out denies are **path-based** SBPL rules: they match the path
+name being accessed, never the inode behind it. Two vectors slip past
+them — both are inherent limits of the path-based sandbox, verified
+against the kernel (PR #229 kernel-proof T1/T2/T3), NOT design
+guarantees:
+
+- **Hardlinks (read and write).** A hardlink to a dot-dir file created
+  OUTSIDE the sandbox gives that file a second path name inside an
+  allowed grant; the deny rules do not match the new spelling, so the
+  confined child can read/write the dot-dir content through the link.
+  A SYMLINK does NOT bypass the carve-out — the kernel resolves it into
+  the dot-dir, where the denies hit. A hardlink PRE-CREATED BY THE
+  CONFINED CHILD is refused: `link(2)` from a denied source is
+  `Operation not permitted` under the profile (pinned by the
+  `child-side hardlink refused` test below). SBPL has no inode-identity
+  filter, so within the current path-based design the alias read/write
+  through a host-side link is not denied.
+- **Renaming an ancestor directory.** When the project sits under a
+  write grant (e.g. `extraWrite: ~/work`), the child can rename the
+  project dir itself; the dot-dir then lives under a NEW path name
+  outside the deny subpaths and inside the grant, and is readable and
+  writable there. Renaming the dot-dir ITSELF is refused (the kernel
+  checks the write on the rename's source path), so the vector is
+  exactly the ancestor rename. Closing it would require either
+  revoking the parent dir's write (which removes the grant itself) or a
+  component-wide deny rule family (new SBPL rule family, cross-version
+  support unverified) — a redesign-level decision, not a patch.
+
+The behavior is pinned loudly by
+`test/e2e/dotdir_alias_limits_e2e_test.dart` (current behavior: the
+alias access SUCCEEDS — the pin fails if the limit ever changes,
+forcing the pin and this section to be updated together).
+
 ## Profile cache: keys, provenance, clean
 
 Launch stages the emitted profile at
