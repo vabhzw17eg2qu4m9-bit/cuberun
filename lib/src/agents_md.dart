@@ -52,6 +52,7 @@ replaces it with the current text. Full usage: `cube-sandbox --help`;
 - `<name>.yaml` — user harness profiles (the filename stem is the id).
 - `folders.yaml` — named folder-grant groups, selected with `--folders`.
 - `services.yaml` — custom service grants, used with `--use-<name>`.
+- `env/` — reusable env files (one file = one set), used with `--use-env`.
 - `<project>/.cube-sandbox/` — per-project profiles and `cache/`.
 
 Profile resolution order: `--file` > `<cwd>/.cube-sandbox/<name>.yaml` >
@@ -100,7 +101,8 @@ probe.
 
 Launch options precede the profile: `--file <f>` (explicit manifest),
 `--yaml <text|->` (inline manifest, `-` reads stdin; `--yaml` + `--file`
-together is an error), `--use-*`, `--folders <group,...>`, `--wait`
+together is an error), `--use-*`, `--use-env <name|path,...>` (env sets,
+see below), `--folders <group,...>`, `--wait`
 (blocking parent; signal n => 128+n), `--spawn-exit` (compatibility
 shape). Everything after the profile name is the harness argv, forwarded
 verbatim.
@@ -184,6 +186,58 @@ rejected (exit 2); a `read:` hit is honored with a loud warning banner.
 Env knobs: CUBE_SANDBOX_EXTRA_READ / CUBE_SANDBOX_EXTRA_WRITE —
 colon-separated grants, `~` ok. A blocklisted EXTRA_WRITE is rejected; a
 blocklisted EXTRA_READ is honored, never silent (loud banner).
+
+## Environment (default-deny)
+
+The confined child's environment is default-deny: it receives ONLY the
+pinned base set present on the host (PATH, HOME, TMPDIR, PWD, USER,
+LOGNAME, SHELL, LANG + every LC_*, TZ, TERM, COLORTERM, TERMINFO,
+TERMINFO_DIRS — a base key absent on the host is omitted, never
+synthesized), the explicitly passed variables, and config-declared
+injects. Every other launcher variable is invisible; no flag re-enables
+full inheritance.
+
+    spec:
+      env:
+        pass:                    # SANDBOX_NAME: HOST_NAME (identity if equal)
+          API_KEY: ANTHROPIC_API_KEY
+          GITHUB_TOKEN: GITHUB_TOKEN
+        inject:                  # NAME: literal value
+          SCRATCH_HOST: localhost
+
+`pass:` is a map or a shorthand list (`pass: [GITHUB_TOKEN]`); never
+mixed, no duplicates. A HOST variable absent on the host means the
+sandbox name does not exist in the child (never empty). A base key can
+never be passed; `inject:` MAY set TZ/TERM/COLORTERM/LANG/LC_* (it
+replaces the host value) but never PATH/HOME/TMPDIR and friends —
+exit 2.
+
+Reusable env sets live in `~/.cube-sandbox/env/` — one file = one set,
+the set name is the file stem:
+
+    # ~/.cube-sandbox/env/anthropic.yaml
+    apiVersion: cube-sandbox/v1
+    description: Anthropic key   # optional
+    pass:
+      API_KEY: ANTHROPIC_API_KEY  # SANDBOX_NAME: HOST_NAME
+    inject:
+      SCRATCH_HOST: localhost     # NAME: literal value
+
+Select them with `--use-env` (repeatable; each occurrence consumes ONE
+comma-separated token of set names and/or `.yaml` paths; no `NAME=VALUE`
+on the command line):
+
+    cube-sandbox launch --use-env anthropic <profile>
+
+A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`; a path item
+must lie OUTSIDE every write grant to carry `pass:` (a `pass:` under a
+write grant is exit 2; `inject:` stays allowed). A project profile may
+NOT carry `pass:` — its keys arrive ONLY via `--use-env`. Source chain
+for one sandbox name (earliest wins, sorted set-name order): `--use-env`
+> `services.yaml` > manifest; the winner is FINAL — an absent host
+variable means the name does not exist. Env names and values never enter
+the SBPL text or `key10`: env rides the launch, not the cache key, and
+all three launch shapes produce the identical child environment.
 
 ## Safety
 

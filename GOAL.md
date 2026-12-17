@@ -102,7 +102,9 @@ Invariants:
 - **Network open at Layer 0** (`(allow network*)`) — deliberate, see E1;
   per-task denies are the inner cubes' job.
 - **No secrets in profiles:** manifests and staged `.sb` contain paths
-  only; the child's env is inherited, never logged.
+  only; the child env is default-deny (#214) — constructed per launch from
+  the pinned base set plus explicit `pass:`/`inject:` grants, never
+  inherited, never logged.
 - **Signal faithfulness:** under `--wait`, a child killed by signal n
   ⇒ launcher exits `128 + n` (POSIX; the PoC's hard-coded 143 is
   generalized). In the default spawn-and-exit mode the terminal owns
@@ -209,8 +211,9 @@ without errors. Exhaustive verb inventory, tiered:
 - **core — the harnesses themselves:** `pi`, `omp`, `fa` each must
   START under their Layer-0 profile and complete a trivial headless run
   answering OK (pi: `pi --no-session -p "Reply with OK"`; omp/fa:
-  equivalent headless modes) — provider keys arrive via inherited env
-  (never logged), egress rides the open Layer-0 network (E1).
+  equivalent headless modes) — provider keys arrive via explicit env
+  grants (`spec.env.pass:` / `--use-env`, never inherited, never logged),
+  egress rides the open Layer-0 network (E1).
 - **second tier (opt-in, follow-up):** glab (with `--use-gitlab`),
   node/npm/npx (with `--use-npm`/`--use-nvm`), cargo, uv, pip — same
   full-verb treatment per tool as they gain flags.
