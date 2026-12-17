@@ -32,6 +32,12 @@ import '../helpers/e2e_helpers.dart' as h;
 /// this host cannot drive the claude TUI at all (loud skip, owner
 /// validates live). Red on the unfixed preset, green with the prefix
 /// grants.
+///
+/// Env (issue #214): the confined TUI's ANTHROPIC_API_KEY (a synthesized
+/// dummy — never a real secret) reaches it ONLY via an inject-only env
+/// set under the fixture HOME + `--use-env`; no secret-shaped name rides
+/// the driver env into the launcher. The unconfined control (no launcher,
+/// no env policy) gets the same dummy on its direct host-side env.
 void main() {
   final skipKernel = h.nestedSandboxDeniedReason();
 
@@ -102,6 +108,27 @@ void main() {
       final proj = Directory('${tmp.path}/proj')..createSync();
       final claudeDir = installNativeClaude(Directory('${tmp.path}/claude'));
 
+      // E2E-12 (issue #214): the confined TUI's env rides an inject-only
+      // set under the fixture HOME, selected by bare set name via
+      // `--use-env` — the trusted user dot-dir honors `pass:`/`inject:`
+      // through its opened realpath. The driver env carries NO
+      // secret-shaped name into the launcher.
+      const envSetName = 'claude-tty';
+      const dummyKey = 'sk-ant-dummy-claude-tty-e2e';
+      h.writeEnvSetFile(
+        '${home.path}/.cube-sandbox/env/$envSetName.yaml',
+        inject: {
+          // The synthesized dummy (never a real secret) that lets the TUI
+          // leave the login flow — pre-#214 it rode the launcher-env merge;
+          // default-deny drops secret-shaped names, so it is declared here.
+          'ANTHROPIC_API_KEY': dummyKey,
+          // Restore the pre-default-deny child env (the pty geometry itself
+          // is set by stty in the driver; these keep the TUI config equal).
+          'COLUMNS': '120',
+          'LINES': '40',
+        },
+      );
+
       final artifactDir = 'build/harness-artifacts';
       Directory(artifactDir).createSync(recursive: true);
       final stamp = DateTime.now().millisecondsSinceEpoch;
@@ -110,13 +137,14 @@ void main() {
       script.writeAsStringSync(r'''
 #!/usr/bin/expect -f
 # Drives claude on a pty (issue #139). CTRL=1: spawn the binary DIRECTLY
-# (unconfined attribution control); default: `cube-sandbox launch claude`.
+# (unconfined attribution control); default: `cube-sandbox launch --use-env
+# $env(ENV_SET) claude` — the confined leg's env rides the explicit set.
 set timeout 90
 log_file $env(TTY_LOG)
 if {[info exists env(CTRL)]} {
     spawn $env(CLAUDE_BIN)
 } else {
-    spawn $env(CUBE_BIN) launch claude
+    spawn $env(CUBE_BIN) launch --use-env $env(ENV_SET) claude
 }
 
 # Kill tty echo: from here the ONLY way the marker can appear in the
@@ -186,12 +214,15 @@ exit 0
             environment: {
               // Minimal, CI-var-free env: GitHub injects CI=1/GITHUB_*,
               // and a TUI must not mistake this pty for headless CI.
+              // E2E-12 (issue #214): NO secret-shaped name rides here —
+              // the confined leg's ANTHROPIC_API_KEY reaches the TUI only
+              // through the inject-only env set above; the control leg
+              // adds it on its direct host-side env.
               'PATH': '$claudeDir:/usr/bin:/bin:/usr/sbin:/sbin',
               'HOME': home.path,
               'TERM': 'xterm-256color',
               'COLUMNS': '120',
               'LINES': '40',
-              'ANTHROPIC_API_KEY': 'sk-ant-dummy-claude-tty-e2e',
               'TTY_LOG': log,
               ...extra,
             },
@@ -210,7 +241,10 @@ exit 0
       // CONFINED leg first — a fresh box must exercise the preset's
       // fresh-box path, never a state an earlier leg pre-created.
       final (confined, confinedLog) = archive(
-        await drive({'CUBE_BIN': h.ensureBinary()}, '${tmp.path}/tui.log'),
+        await drive({
+          'CUBE_BIN': h.ensureBinary(),
+          'ENV_SET': envSetName,
+        }, '${tmp.path}/tui.log'),
         '${tmp.path}/tui.log',
         'confined',
       );
@@ -251,6 +285,9 @@ exit 0
         final control = await drive({
           'CLAUDE_BIN': '$claudeDir/claude',
           'CTRL': '1',
+          // Host-side direct env (no launcher, no policy) — mirrors the
+          // key the confined child receives via the inject-only set.
+          'ANTHROPIC_API_KEY': dummyKey,
         }, controlLog);
         archive(control, controlLog, 'control');
         if (control.exitCode != 0) {

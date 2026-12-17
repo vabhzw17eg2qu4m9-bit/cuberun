@@ -106,13 +106,21 @@ RunOut launchCubeSandbox(
 //   sets under the suite's fixture HOME + `--use-env`; the confined child
 //   never reads unset ambient vars. The unconfined negative controls keep
 //   their explicit Process env (host-side, direct).
+// - claude_tty_input_test: the synthesized dummy `ANTHROPIC_API_KEY`
+//   (+ COLUMNS/LINES for child-env fidelity) reaches the confined TUI via
+//   an inject-only env set under the fixture HOME + `--use-env claude-tty`;
+//   the driver env carries NO secret-shaped name into the launcher. The
+//   unconfined attribution control (no launcher, no env policy) keeps the
+//   same dummy on its direct host-side env.
 //
-// REMAINING (not yet migrated — same shape as gh_compat when it lands):
-// - claude_tty_input_test / claude_bisect_test: the dummy
-//   `ANTHROPIC_API_KEY` still rides the environment merge.
+// REMAINING audited: no suite has a child-side ambient dependency left.
 // - launch_tail / probe / preflight / service_profiles / folder_groups /
 //   cache_rebuild / uv_workflow: pass HOME/TMPDIR/PATH explicitly
 //   already; no child-side ambient dependency found.
+// - claude_bisect_test is NOT in this family: it drives
+//   `sandbox-exec -f <profile>` DIRECTLY (no launcher, no env policy), so
+//   its dummy `ANTHROPIC_API_KEY` rides the driver process env host-side —
+//   default-deny never touches that path (CI-proven green).
 //
 // The ambient-independence PROPERTY itself is pinned by the E2E-12 kernel
 // test in default_deny_env_e2e_test.dart: two launchers whose ambients
