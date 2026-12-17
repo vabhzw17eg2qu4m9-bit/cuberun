@@ -232,7 +232,12 @@ on the command line):
 A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`; a path item
 must lie OUTSIDE every write grant to carry `pass:` (a `pass:` under a
 write grant is exit 2; `inject:` stays allowed). A project profile may
-NOT carry `pass:` — its keys arrive ONLY via `--use-env`. Source chain
+NOT carry `pass:` — its keys arrive ONLY via `--use-env`. The same trust
+verdict governs `agentRootEnv` (issue #214 AC11): it is auto-passed ONLY
+from a trusted source (user dot-dir file, inline manifest); a project
+profile's `agentRootEnv` is ignored (names-only stderr note), and no
+`pass:`/`inject:` entry from any source may target its name (exit 2).
+Source chain
 for one sandbox name (earliest wins, sorted set-name order): `--use-env`
 > `services.yaml` > manifest; the winner is FINAL — an absent host
 variable means the name does not exist. Env names and values never enter
@@ -248,6 +253,15 @@ all three launch shapes produce the identical child environment.
 - Do not edit a manifest, services.yaml or folders.yaml while a confined
   session launched from it is running.
 - Run `cube-sandbox clean` between sessions.
+- `<project>/.cube-sandbox` and `~/.cube-sandbox` are write-denied under
+  confinement (issue #214 AC14): the deny rules ride last
+  (last-match-wins), on the as-typed path AND its realpath, in both macOS
+  spellings — the carve-out holds even under a broad `~` write grant,
+  and a symlink dot-dir swap is denied too. A confined git operation that
+  changes TRACKED files under the project dot-dir, or nested
+  cube-sandbox staging, fails with EPERM by design (issue #214 EC12) —
+  the operator does such operations on the host, never inside the
+  profile.
 - `~/.ssh`, `~/.gnupg` and `~/Library/Keychains` are NEVER grantable —
   from any source (manifest, catalog, services.yaml, folders.yaml, env
   knobs). ssh remotes under confinement fail loudly by design.

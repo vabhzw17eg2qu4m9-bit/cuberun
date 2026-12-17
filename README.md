@@ -40,6 +40,14 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
 - **Writes deny-by-default** — allowed only for: the project dir, the
   harness state root, `realpath($TMPDIR)`, `CUBE_SANDBOX_EXTRA_WRITE`
   and folder groups (`--folders`) write grants, `/dev/null`, `/dev/fd`.
+- **Dot-dir carve-out (issue #214 AC14)** — the project dir is rw, but
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write-DENIED
+  unconditionally: the deny rules ride LAST (Seatbelt is
+  last-match-wins) on both the as-typed path and its realpath, in both
+  macOS spellings — the carve-out holds even under a broad parent grant
+  (`extraWrite: ~`), a same-length grant or a deeper grant
+  (`~/.cube-sandbox/env`), and a symlink swap is denied too. The
+  launcher stages the cache on the HOST, outside the boundary.
 - **Reads of user data denied** — curated deny roots (`/Users`,
   `/private/var`, `/Volumes`, `/Network`, `/home`, `/net`, BOTH macOS
   spellings) with metadata re-allows so path resolution lives; system
@@ -127,10 +135,14 @@ pure function of the emitted profile — the manifest spec fields, the
 `--use-*` service flags (built-in and `services.yaml` selections), the
 `CUBE_SANDBOX_EXTRA_READ` / `_WRITE` env
 knobs, the selected folder groups (names + their resolved entries), and
-`realpath($TMPDIR)`. Env never enters the profile: `services.yaml`
-`env:`, manifest `pass:`/`inject:` and `--use-env` file values never
-reach the profile text (and never the `.src` stamp) — env rides the
-launch, not the key.
+`realpath($TMPDIR)`. Env VALUES never enter the profile text — `key10`
+is independent of env: env rides the launch, not the key. The `.src`
+stamp is different: its env component records the pass/inject KEY names
+(with their winning HOST names) and the selected env-set names + file
+paths — names, never values — so an env selection change is
+provenance-visible even under a fixed key. Alternating `--use-env` sets
+flips the `.src` stamp on every launch (accepted churn, like alternating
+`--folders`/`--use-*`; the `.sb` itself never changes).
 Per-launch volatile argv — `--session`
 uuids, `-e` extension args, anything after the profile name — rides the
 harness's argv verbatim and **never changes the key**: identical config +
@@ -226,6 +238,13 @@ remotes deliberately fail: `~/.ssh` is ungrantable (E10 — key material
 stays out of every profile by construction), so a confined
 `git@github.com:…` remote is a loud auth failure, never a silent grant.
 
+**Known limit (issue #214 AC14/EC12)**: a confined git operation that
+changes TRACKED files under `<proj>/.cube-sandbox/` (e.g. a checkout
+rewriting a tracked dot-dir file) fails with EPERM — the dot-dir deny
+wins over every grant — and nested cube-sandbox staging (a launcher run
+from inside a confined sandbox) fails with EPERM as well. The operator
+does such operations on the host, never inside the profile.
+
 ## Folder groups (`--folders`)
 
 One user-level file of NAMED read/write folder-grant groups; each run
@@ -313,6 +332,14 @@ manifest; the winner is FINAL (an absent host variable means the name
 does not exist, no fall-back). Env names and values never enter the
 profile text or `key10`, and all three launch shapes produce the
 identical child environment.
+
+**`agentRootEnv` trust (issue #214 AC11)**: the variable is auto-passed
+ONLY from trusted sources — built-in presets, user dot-dir files, inline
+`--yaml` and TTY stdin. From a project profile, piped stdin, or a
+`--file` lying under a write grant it is IGNORED (the state root stays
+the manifest `agentRoot`) and launch prints ONE names-only stderr note.
+The name is RESERVED: no `pass:`/`inject:` entry from any source may
+target it (exit 2).
 
 ## Env knobs
 

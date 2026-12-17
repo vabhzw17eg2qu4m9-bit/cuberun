@@ -140,7 +140,7 @@ spec:                         # required map
 | `spec` | map | yes | only keys listed below |
 | `spec.command` | string or list | yes | string → argv `[string]` (must be non-empty). List = argv, exec'd directly — **no shell**, no quoting/interpolation; each entry a non-empty string without NUL; list may not be empty. At launch, the command-line tail (args after the profile) appends AFTER this argv — a string command becomes `[string]` first |
 | `spec.agentRoot` | path string | yes | non-empty; absolute or `~/`-prefixed (bare `~` ok); no `"`/newline/CR/NUL; **no `..` segments**; no trailing `/`. Stored lexically, `~` expands at resolve |
-| `spec.agentRootEnv` | string | no | env var name `^[A-Za-z_][A-Za-z0-9_]*$`. When set **non-empty** at launch it overrides `agentRoot` (the value is tilde-expanded and sanitized the same way) |
+| `spec.agentRootEnv` | string | no | env var name `^[A-Za-z_][A-Za-z0-9_]*$`. When set **non-empty** at launch it overrides `agentRoot` (the value is tilde-expanded and sanitized the same way) — honored ONLY from a trusted source (preset, user dot-dir file, inline `--yaml`, TTY stdin); from a project, piped-stdin or under-write-grant `--file` source it is IGNORED (names-only stderr note, `agentRoot` stays the manifest value; issue #214 AC11). The name is RESERVED: no `pass:`/`inject:` entry from any source may target it (exit 2) |
 | `spec.widenToDotParent` | bool | no | default `false`. Widens a dot-dir root one level: `~/.pi/agent` → `~/.pi` (skills/themes live next to agent state). Applied once, after any env override |
 | `spec.extraRead` | list of paths | no | read-only grants; every entry sanitized like `agentRoot` |
 | `spec.extraWrite` | list of paths | no | read-write grants; same sanitation |
@@ -177,7 +177,8 @@ through the same sanitation. Rejected, with the YAML path in the message:
 The manifest is declarative; the profile is built from resolved machine
 facts at launch:
 
-- **rw** — the project dir (cwd) · the agent root (after env override +
+- **rw** — the project dir (cwd) — with the `.cube-sandbox` dot-dir
+  carve-out (below) · the agent root (after env override +
   widening) · `realpath($TMPDIR)` (falls back to `/tmp`) · every
   `extraWrite` / service / env-knob write grant · every `extraWritePrefix`
   grant as a native SBPL `(prefix ...)` filter (issue #139) · `/dev/null`
@@ -190,6 +191,16 @@ facts at launch:
   `/home`, `/net` (both macOS spellings) outside the grants above;
   path *metadata* stays allowed so `realpath` works, *data* reads do
   not. All writes outside rw. **Network open** (deliberate, Layer 0).
+- **Dot-dir carve-out (issue #214 AC14)** — `<proj>/.cube-sandbox` and
+  `~/.cube-sandbox` are write-denied UNCONDITIONALLY: the deny rules are
+  emitted LAST (Seatbelt is last-match-wins) on the as-typed path AND its
+  realpath, in both macOS spellings, deduped — so the carve-out survives
+  a broad parent grant (`extraWrite: ~`), a same-length grant and a
+  deeper grant (`~/.cube-sandbox/env`); a symlink dot-dir swap is denied
+  too, and a MISSING dot-dir still gets the as-typed rule (the child
+  cannot create it). This protects the trusted user dot-dir and closes
+  the staged-`.sb` swap vector; the launcher itself stages the cache on
+  the host, outside the boundary.
 - Grants merge **manifest → `--use-*` services → folder groups
   (`--folders`) → env knobs**, first occurrence wins (dedup).
 - Deterministic: same (manifest, machine facts, `--use-*` set) ⇒
@@ -222,6 +233,15 @@ rewritten (mtime-stable). Invalidation is source-driven and unskippable:
   re-staged from a changed source (e.g. a comment/`description`-only edit
   that does not move the key), launch warns:
   `⚠ cache provenance refreshed for harness-<key10>.sb (was staged from: …)`.
+  The stamp also folds the selected folder groups, the selected
+  services.yaml profiles, and the ENV component (issue #214 AC8): the
+  pass/inject KEY names with their winning HOST names, and the selected
+  env-set names + file paths — VALUES never enter the stamp (secret-free
+  byte-scan contract) and `key10` never depends on env. Accepted churn:
+  alternating `--use-env` sets (or editing a manifest `inject:` value —
+  the fingerprint hashes the raw manifest text) flips the stamp every
+  launch under a fixed key10, like alternating `--folders`/`--use-*`; the
+  staged `.sb` itself never changes.
 - **Same-stem shadows are loud**: a profile with the same stem in more
   than one chain location (project `.cube-sandbox/`, user
   `~/.cube-sandbox/`) with differing content triggers a warning naming the
@@ -262,7 +282,12 @@ changes the output.
 - Git under confinement: https public remotes work as-is; private
   https remotes need `--use-github`; ssh remotes deliberately fail —
   `~/.ssh` is ungrantable (below), so the failure is a loud auth error,
-  never a silent grant.
+  never a silent grant. **Known limit (issue #214 AC14/EC12):** a
+  confined git operation that changes TRACKED files under
+  `<proj>/.cube-sandbox/` fails with EPERM — the dot-dir write-denies win
+  over every grant — and nested cube-sandbox staging (a launcher run from
+  inside a confined sandbox) fails with EPERM as well; the operator does
+  such operations on the host.
 
 ### Custom service profiles (`services.yaml`, issue #204)
 
@@ -413,7 +438,13 @@ a path item is honored ONLY outside every write grant of the run (checked
 on the as-typed path AND the realpath — exit 2 naming the path
 otherwise). A PROJECT-sourced profile may NOT carry `pass:` (exit 2) —
 project profiles receive keys ONLY via `--use-env`. Inline `--yaml` and
-TTY stdin are trusted sources; piped stdin is not.
+TTY stdin are trusted sources; piped stdin and a `--file` under any write
+grant are not. The same trust verdict governs `agentRootEnv` (issue #214
+AC11): the variable is auto-passed ONLY from a trusted source; for
+project, piped-stdin and under-write-grant `--file` sources it is
+IGNORED (the state root stays the manifest `agentRoot`) with ONE
+names-only stderr note. The `agentRootEnv` name is RESERVED: no
+`pass:`/`inject:` entry from any source may target it (exit 2).
 
 Precedence for one sandbox name: `--use-env` (sorted set name — argument
 order never matters) > `services.yaml` (sorted profile order) >

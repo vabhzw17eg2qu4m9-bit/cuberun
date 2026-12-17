@@ -206,6 +206,12 @@ without errors. Exhaustive verb inventory, tiered:
   granted `~/.gitconfig` + `~/.config/gh`; TLS for https remotes needs
   no carve-out at Layer 0 — system dirs (incl. `/etc/ssl` and its
   `/private/etc/ssl` spelling) stay readable by design (E1).
+  Known limit (issue #214, EC12/AC14): the profile write-denies
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` unconditionally (dot-dir
+  carve-out, last-match-wins), so a confined git operation that changes
+  TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
+  nested cube-sandbox staging fails with EPERM too — the operator does
+  such operations on the host, never inside the profile.
 - **core — gh (with `--use-github`):** auth status · api · repo view ·
   issue/PR read+create · release view — token from `~/.config/gh`.
 - **core — the harnesses themselves:** `pi`, `omp`, `fa` each must
