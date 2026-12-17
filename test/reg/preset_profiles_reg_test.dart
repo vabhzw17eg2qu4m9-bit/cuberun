@@ -9,6 +9,10 @@ import 'package:test/test.dart';
 /// tests stay green.
 void main() {
   // FIXED machine facts => deterministic profiles => pinnable keys.
+  // The four dot-dir facts (issue #214 AC14) are pinned like every other
+  // machine fact: as-typed path == realpath (the dirs are real here), so
+  // bothSpellingsOf alone supplies the /private spellings — deduped to
+  // exactly one rule pair per dot-dir (UT-10).
   HarnessRuntime fixed(
     String agentRoot, {
     List<String> extraRead = const [],
@@ -22,6 +26,10 @@ void main() {
     extraWrite: extraWrite,
     extraWritePrefix: extraWritePrefix,
     runtimeDirs: const [],
+    userDotDir: '/Users/dev/.cube-sandbox',
+    userDotDirReal: '/Users/dev/.cube-sandbox',
+    projDotDir: '/Users/dev/proj/.cube-sandbox',
+    projDotDirReal: '/Users/dev/proj/.cube-sandbox',
   );
 
   final runtimes = <String, HarnessRuntime>{
@@ -94,11 +102,11 @@ void main() {
     // dot-dir write-denies (AC14) change every key10 ONCE — the pins
     // are re-pinned to the new text in the same change (EC15: old
     // harness-*.sb files stay until `cube-sandbox clean`).
-    expect(claude.key10, '3644a240ab');
-    expect(claudeDesktop.key10, '32c1ae00af');
-    expect(fa.key10, '43ed537405');
-    expect(omp.key10, 'b557bf6d4e');
-    expect(pi.key10, '6adeab7f88');
+    expect(claude.key10, '687cfb2bb5');
+    expect(claudeDesktop.key10, '4e203b0153');
+    expect(fa.key10, 'aa2d0da1e8');
+    expect(omp.key10, '2f3d7c0d2a');
+    expect(pi.key10, 'aa82a7ca77');
   });
 
   test('identical facts => identical text, always', () {
