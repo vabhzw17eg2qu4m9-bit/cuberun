@@ -100,6 +100,16 @@ void main() {
         });
         addTearDown(() => server.close());
 
+        // E2E-12 (issue #214): the provider keys reach the harness ONLY
+        // via the explicit env set — `pass:` under the trusted user
+        // dot-dir of the fixture HOME (already explicit below) +
+        // `--use-env provider`. Host-absent keys are omitted by the
+        // resolve chain (EC9). The guard above stays launcher-side.
+        h.writeEnvSetFile(
+          '${home.path}/.cube-sandbox/env/provider.yaml',
+          pass: {for (final k in h.kProviderEnvKeys) k: k},
+        );
+
         Future<Outcome> runTask(Task t) async {
           final proj = Directory.systemTemp.createTempSync(
             'cube-sandbox-bh-proj-',
@@ -110,6 +120,8 @@ void main() {
               final out = h.launchCubeSandbox(
                 [
                   'launch',
+                  '--use-env',
+                  'provider',
                   ...t.services,
                   harness,
                   '--',

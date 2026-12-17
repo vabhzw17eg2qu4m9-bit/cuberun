@@ -49,12 +49,31 @@ void main() {
         }
         final proj = Directory.systemTemp.createTempSync('cube-sandbox-smoke-');
         addTearDown(() => proj.deleteSync(recursive: true));
-        final r = h.launchCubeSandbox([
-          'launch',
-          harness,
-          '--',
-          ...headlessArgs(harness, 'Reply with exactly: OK'),
-        ], cwd: proj.path);
+        // E2E-12 (issue #214): the provider keys reach the harness ONLY
+        // via the explicit env set — fixture HOME + `pass:` under the
+        // trusted user dot-dir + `--use-env provider`. Host-absent keys are
+        // omitted by the resolve chain (EC9), so one set covers every
+        // provider. The guard above stays launcher-side (ambient read).
+        final home = Directory.systemTemp.createTempSync(
+          'cube-sandbox-smoke-home-',
+        );
+        addTearDown(() => home.deleteSync(recursive: true));
+        h.writeEnvSetFile(
+          '${home.path}/.cube-sandbox/env/provider.yaml',
+          pass: {for (final k in h.kProviderEnvKeys) k: k},
+        );
+        final r = h.launchCubeSandbox(
+          [
+            'launch',
+            '--use-env',
+            'provider',
+            harness,
+            '--',
+            ...headlessArgs(harness, 'Reply with exactly: OK'),
+          ],
+          cwd: proj.path,
+          env: {'HOME': home.path},
+        );
         expect(r.exit, 0, reason: 'stderr: ${r.stderr}');
         expect(r.stdout.toUpperCase(), contains('OK'));
         // stderr free of sandbox denials (deprecation warning tolerated, E3)

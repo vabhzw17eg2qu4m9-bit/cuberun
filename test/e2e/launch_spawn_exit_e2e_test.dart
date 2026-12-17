@@ -75,6 +75,17 @@ done
     ...?extra,
   };
 
+  /// E2E-12 (issue #214): the confined child's marker variables ride an
+  /// inject-only env set under the fixture HOME — the child never reads
+  /// unset ambient vars. Writes `<home>/.cube-sandbox/env/<name>.yaml`;
+  /// the bare set name resolves from the explicitly-passed fixture HOME.
+  void writeMarkerSet(String name, Map<String, String> inject) {
+    h.writeEnvSetFile(
+      '${home.path}/.cube-sandbox/env/$name.yaml',
+      inject: inject,
+    );
+  }
+
   /// Starts the compiled launcher for [args]; caller drains/joins pipes
   /// (the orphaned harness holds the fds and writes after cube's exit).
   Future<Process> startLauncher(
@@ -110,7 +121,9 @@ done
       writeProfile('spawn1', [
         script('h1.sh', 'sleep 6\nprintf done > "\$MARK"\n'),
       ]);
-      final p = await startLauncher(['spawn1'], extraEnv: {'MARK': mark});
+      // E2E-12: MARK reaches the harness ONLY via the explicit env set.
+      writeMarkerSet('spawn1vars', {'MARK': mark});
+      final p = await startLauncher(['--use-env', 'spawn1vars', 'spawn1']);
       // Order matters: the launcher's exit must be observed BEFORE any
       // pipe join — the orphan harness holds the fds, so join() EOF only
       // happens when the HARNESS exits.
@@ -201,10 +214,11 @@ done
       writeProfile('spawn3', [h3]);
 
       // Confined: the launcher is dead long before the outside write fires.
-      final p = await startLauncher(
-        ['spawn3'],
-        extraEnv: {'MARKDIR': proj, 'EVIL': evilC},
-      );
+      // E2E-12: MARKDIR/EVIL reach the confined harness ONLY via the
+      // explicit env set (the unconfined control below keeps its explicit
+      // Process env — host-side, direct, never the confined child).
+      writeMarkerSet('spawn3vars', {'MARKDIR': proj, 'EVIL': evilC});
+      final p = await startLauncher(['--use-env', 'spawn3vars', 'spawn3']);
       expect(await p.exitCode, 0);
       await p.stdout.drain<void>();
       await p.stderr.drain<void>();
@@ -278,20 +292,26 @@ done
 
       /// setpgrp(0,0) gives the subtree its own group (pgid == pid, kept by
       /// exec) — the test process itself stays OUT of the signaled group.
-      Future<Process> spawnIsolated(String profile, String markDir) =>
-          Process.start(
-            perl,
-            [
-              '-e',
-              'setpgrp(0, 0); exec @ARGV',
-              '--',
-              h.ensureBinary(),
-              'launch',
-              profile,
-            ],
-            workingDirectory: proj,
-            environment: env({'MARKDIR': markDir}),
-          );
+      /// E2E-12: MARKDIR reaches the confined harness ONLY via the explicit
+      /// env set (written per call — the two arms use different mark dirs).
+      Future<Process> spawnIsolated(String profile, String markDir) {
+        writeMarkerSet('spawn5vars', {'MARKDIR': markDir});
+        return Process.start(
+          perl,
+          [
+            '-e',
+            'setpgrp(0, 0); exec @ARGV',
+            '--',
+            h.ensureBinary(),
+            'launch',
+            '--use-env',
+            'spawn5vars',
+            profile,
+          ],
+          workingDirectory: proj,
+          environment: env(),
+        );
+      }
 
       final body =
           'trap \'printf trapped > "\$MARKDIR/INT"\' INT\n'
@@ -413,7 +433,9 @@ done
               'printf done > "\$MARKDIR/done7.txt"\n',
         ),
       ]);
-      final p = await startLauncher(['spawn7'], extraEnv: {'MARKDIR': proj});
+      // E2E-12: MARKDIR reaches the harness ONLY via the explicit env set.
+      writeMarkerSet('spawn7vars', {'MARKDIR': proj});
+      final p = await startLauncher(['--use-env', 'spawn7vars', 'spawn7']);
       expect(await p.exitCode, 0);
       expect(
         awaitFile('$proj/pid7.txt'),

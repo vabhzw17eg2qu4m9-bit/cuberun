@@ -209,10 +209,19 @@ sleep "\$HOLD"
     String hold = '4',
   }) async {
     if (File(pubPath).existsSync()) File(pubPath).deleteSync();
-    final p = await spawnPty(
-      args,
-      extraEnv: {...?extraEnv, 'PUB': pubPath, 'HOLD': hold},
+    // E2E-12 (issue #214): PUB/HOLD reach the confined probe EXPLICITLY via
+    // an inject-only env set under the fixture HOME — never the unset
+    // child vars. The bare set name resolves from the explicitly-passed
+    // fixture HOME; the file is rewritten per call (paths/hold may differ).
+    h.writeEnvSetFile(
+      '${home.path}/.cube-sandbox/env/probevars.yaml',
+      inject: {'PUB': pubPath, 'HOLD': hold},
     );
+    final p = await spawnPty([
+      '--use-env',
+      'probevars',
+      ...args,
+    ], extraEnv: extraEnv);
     final deadline = DateTime.now().add(const Duration(seconds: 30));
     String? pid;
     while (pid == null && DateTime.now().isBefore(deadline)) {
@@ -460,6 +469,12 @@ sleep "\$HOLD"
           'printf \'%s\\n\' "\$\$" > "\$PIDF"\n'
           'sleep 30\n',
     );
+    // E2E-12 (issue #214): MARK/TRAPPED/PIDF reach the confined probe ONLY
+    // via the explicit inject-only env set under the fixture HOME.
+    h.writeEnvSetFile(
+      '${home.path}/.cube-sandbox/env/e6vars.yaml',
+      inject: {'MARK': ready, 'TRAPPED': trapped, 'PIDF': pidf},
+    );
     File('$proj/.cube-sandbox/tty4.yaml').writeAsStringSync('''
 apiVersion: cube-sandbox/v1
 kind: Harness
@@ -487,13 +502,15 @@ spec:
       '--',
       h.ensureBinary(),
       'launch',
+      '--use-env',
+      'e6vars',
       'tty4',
     ].map((a) => "'${a.replaceAll("'", r"'\''")}'").join(' ');
     final p = await Process.start(
       '/bin/sh',
       ['-c', inner],
       workingDirectory: proj,
-      environment: env({'MARK': ready, 'TRAPPED': trapped, 'PIDF': pidf}),
+      environment: env(),
     );
     // The probe publishes its own pid (the same self-reporting contract
     // as the pty probes — ps under the profile is unreliable, E2E-7);
@@ -571,6 +588,12 @@ spec:
         'int',
         "trap 'exit 130' INT\nprintf ready > \"\$MARK\"\nsleep 30\n",
       );
+      // E2E-12: MARK reaches the confined harness ONLY via the explicit
+      // inject-only env set under the fixture HOME.
+      h.writeEnvSetFile(
+        '${home.path}/.cube-sandbox/env/e6vars.yaml',
+        inject: {'MARK': ready},
+      );
       File('$proj/.cube-sandbox/tty4.yaml').writeAsStringSync('''
 apiVersion: cube-sandbox/v1
 kind: Harness
@@ -595,10 +618,12 @@ spec:
           h.ensureBinary(),
           'launch',
           '--wait',
+          '--use-env',
+          'e6vars',
           'tty4',
         ],
         workingDirectory: proj,
-        environment: env({'MARK': ready}),
+        environment: env(),
       );
       final deadline = DateTime.now().add(const Duration(seconds: 30));
       while (!File(ready).existsSync() && DateTime.now().isBefore(deadline)) {
