@@ -198,6 +198,23 @@ spec:
       );
     });
 
+    test(
+      'pass target ⊗ inject key on one sandbox name is refused (one file)',
+      () {
+        // EC3/invariant 5: forwarding a host value and injecting a literal
+        // are different semantics — a SINGLE file fails at PARSE time,
+        // naming the source (cross-source pairs fail at resolve time).
+        expectRefused(
+          '  env:\n'
+          '    pass:\n'
+          '      API_KEY: ANTHROPIC_API_KEY\n'
+          '    inject:\n'
+          '      API_KEY: x\n',
+          needle: 'API_KEY',
+        );
+      },
+    );
+
     test('unknown key under spec.env is refused', () {
       expectRefused('  env:\n    foo: 1\n', needle: 'foo');
     });

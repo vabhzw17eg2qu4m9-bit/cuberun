@@ -73,6 +73,55 @@ RunOut launchCubeSandbox(
   return RunOut(r.exitCode, r.stdout as String, r.stderr as String);
 }
 
+// ---------------------------------------------------------------------------
+// E2E-12 AUDIT (issue #214): every suite riding AMBIENT env for something
+// the CONFINED child needs must move to explicit configuration. After
+// default-deny the child receives ONLY base + pass + inject, and
+// [launchCubeSandbox] MERGES the given env onto the parent environ —
+// nothing may rely on that merge (or on the ambient parent) reaching the
+// child. Precise migration TODO; each leg lands WITH the part-1
+// implementation (the `--use-env` seam does not exist yet — migrating a
+// suite blindly would pin red for the wrong reason on hosts that cannot
+// verify it):
+//
+// - harness_smoke_e2e / harness_behavior_e2e: the provider `*_API_KEY`
+//   reaches the harness via inheritance today (the `providerEnvPresent()`
+//   skip guard reads the AMBIENT env — launcher-side, stays). Migration:
+//   fixture HOME + `~/.cube-sandbox/env/provider.yaml` with `pass:` for
+//   the provider keys the harness binary needs + `--use-env provider`.
+// - gh_compat_e2e: `GH_TOKEN`/`GITHUB_TOKEN` are read from the ambient
+//   env and merged onto the launcher; confined `gh` loses the token.
+//   Migration: fixture HOME + env file `pass: [GH_TOKEN, GITHUB_TOKEN]`
+//   OUTSIDE every write grant (the user dot-dir qualifies) +
+//   `--use-env`; the launcher env keeps carrying the token for the
+//   host-side pass lookup.
+// - git_compat_e2e: `gitEnv` (GIT_AUTHOR_*/GIT_COMMITTER_*) rides the
+//   launcher-env merge into the confined child — identity/dates are
+//   dropped => confined-vs-baseline fingerprint divergence. Migration:
+//   an inject-only env file with the SAME literal values (a path item
+//   under the tmp grant may declare `inject:` — B10) or a fixture-HOME
+//   env file with `pass:`; the baseline side keeps `gitEnv` via
+//   Process.runSync (host-side, unaffected).
+// - tty_launch_e2e: `PUB`/`HOLD` probe variables are read INSIDE the
+//   confined child (extraEnv merge). Migration: env file `pass: [PUB,
+//   HOLD]` under the suite's fixture HOME + `--use-env`, or inline the
+//   paths into the probe script.
+// - launch_spawn_exit_e2e: `MARK`/`MARKDIR`/`EVIL`/`TRAPPED`/`PIDF` are
+//   read inside the confined child — same migration as tty.
+// - claude_tty_input_test / claude_bisect_test: the dummy
+//   `ANTHROPIC_API_KEY` rides the environment merge — same migration as
+//   gh_compat.
+// - launch_tail / probe / preflight / service_profiles / folder_groups /
+//   cache_rebuild / uv_workflow: pass HOME/TMPDIR/PATH explicitly
+//   already; no child-side ambient dependency found — re-audit when
+//   `--use-env` lands.
+//
+// The ambient-independence PROPERTY itself is pinned by the E2E-12 kernel
+// test in default_deny_env_e2e_test.dart: two launchers whose ambients
+// differ only in unpassed secret-shaped names produce the identical child
+// env.
+// ---------------------------------------------------------------------------
+
 /// Whether a provider env exists for live harness runs (AC13/AC15 skip
 /// guard — NEVER silently green).
 bool providerEnvPresent() {

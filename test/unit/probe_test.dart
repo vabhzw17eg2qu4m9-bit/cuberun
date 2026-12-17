@@ -3,6 +3,10 @@
 /// the filesystem), so every check's pass/fail logic is covered without a
 /// host backend. The negative control (sabotaged profile MUST fail) is
 /// mirrored here: a leaky fake makes the corresponding check trip.
+///
+/// IT-ENV-2 (issue #214 AC12): every probe child receives the ABSOLUTE
+/// backend path preflight resolved and the filtered child env — the
+/// runner seam observes both on every call.
 library;
 
 import 'dart:async';
@@ -94,7 +98,11 @@ void main() {
   });
   tearDown(() => root.delete(recursive: true));
 
-  Future<ProbeReport> run(FutureOr<CommandOutcome> Function(String) handler) {
+  Future<ProbeReport> run(
+    FutureOr<CommandOutcome> Function(String) handler, {
+    String backend = '/opt/bin/sandbox-exec',
+    Map<String, String> childEnv = const {'CUBE_PROBE_UT': '1'},
+  }) {
     final rt = HarnessRuntime(
       projDir: proj,
       agentRoot: '$home/.agent',
@@ -108,7 +116,9 @@ void main() {
         key10: 'probeut001',
       ),
       home: home,
-      runner: (exe, args) async => handler(args.last),
+      backend: backend,
+      environment: childEnv,
+      runner: (exe, args, {environment}) async => handler(args.last),
     );
   }
 
@@ -204,5 +214,48 @@ void main() {
     final bad = report.checks.singleWhere((c) => !c.ok);
     expect(bad.name, 'network open (allow network*)');
     expect(bad.info, contains('hits=0'));
+  });
+
+  group('IT-ENV-2 (#214 AC12): every probe child is filtered', () {
+    test('the runner receives the ABSOLUTE backend path and the filtered '
+        'env on EVERY call', () async {
+      // The probe children are confined launches too (probe.dart:52 passed
+      // the bare name today): they run on the preflight-resolved absolute
+      // path and receive the SAME EnvPolicy env as a launch — never the
+      // launcher's whole environ.
+      const backend = '/opt/bin/sandbox-exec';
+      const childEnv = {'CUBE214_PROBE_ENV': '1', 'PATH': '/usr/bin:/bin'};
+      final exes = <String>[];
+      final envs = <Map<String, String>?>[];
+      await probeHarness(
+        runtime: HarnessRuntime(
+          projDir: proj,
+          agentRoot: '$home/.agent',
+          tmp: root.path,
+        ),
+        profilePath: stageProfile(
+          cacheDir: projectCacheDir(proj),
+          text: 'test-profile\n',
+          key10: 'probeut002',
+        ),
+        home: home,
+        backend: backend,
+        environment: childEnv,
+        runner: (exe, args, {environment}) async {
+          exes.add(exe);
+          envs.add(environment);
+          return _canned(args.last);
+        },
+      );
+      expect(exes, hasLength(7), reason: 'one record per probe child');
+      expect(
+        exes,
+        everyElement(backend),
+        reason: 'no bare-name PATH search — the absolute resolved path only',
+      );
+      for (final e in envs) {
+        expect(e, childEnv, reason: 'the filtered env rides every child');
+      }
+    });
   });
 }

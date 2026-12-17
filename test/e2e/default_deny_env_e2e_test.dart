@@ -225,6 +225,8 @@ $extraWriteBlock$extra$env''';
     );
     // A7 — inject of a forbidden base key.
     profile('badhome', env: '  env:\n    inject:\n      HOME: /tmp/x\n');
+    // EC13 — inject REPLACES a host base key.
+    profile('tzinject', env: '  env:\n    inject:\n      TZ: UTC\n');
     // B9 — project profile WITH pass: (refused).
     File('$proj/.cube-sandbox/team.yaml').writeAsStringSync(
       manifest(
@@ -1058,6 +1060,85 @@ sys.stdout.write('own-sees-injected=%s\\n' % (b'SCRATCH_HOST' in own))
         }
       },
     );
+
+    kernelTest(
+      'EC13: inject TZ REPLACES the host TZ (one entry, inject wins)',
+      () {
+        final r = run(['launch', '--wait', 'tzinject', '--', 'env']);
+        expect(r.exit, 0, reason: r.stderr);
+        expect(childEnv(r.stdout), {
+          ...expectedBase(),
+          'TZ': 'UTC',
+        }, reason: 'the inject value replaces the host/base value (D6/EC13)');
+      },
+    );
+
+    kernelTest('EC8: the same resolved file selected twice is deduped '
+        '(name + path spellings)', () {
+      final once = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic',
+        'demo',
+        '--',
+        'env',
+      ]);
+      final twice = run([
+        'launch',
+        '--wait',
+        '--use-env',
+        'anthropic,$home/.cube-sandbox/env/anthropic.yaml',
+        'demo',
+        '--',
+        'env',
+      ]);
+      expect(once.exit, 0, reason: once.stderr);
+      expect(twice.exit, 0, reason: twice.stderr);
+      expect(
+        childEnv(twice.stdout),
+        childEnv(once.stdout),
+        reason: 'two spellings of one resolved file dedupe to one set',
+      );
+      expect(childEnv(once.stdout)['API_KEY'], anthropicKey);
+    });
+
+    kernelTest('E2E-12: child env is HOST-driven — ambient secret-shaped '
+        'variance never changes it', () {
+      // The e2e helper MERGES onto the parent env, so no suite may rely
+      // on that merge (or on the ambient parent) reaching the child: the
+      // filter is decided by the policy + the launcher's own environ,
+      // never by what else the parent carries. Two launchers whose
+      // ambients differ ONLY in unpassed secret-shaped names must produce
+      // the IDENTICAL child env (see the E2E-12 audit in e2e_helpers.dart).
+      final a = run(
+        ['launch', '--wait', '--use-env', 'github', 'demo', '--', 'env'],
+        extraEnv: {'CUBE214_AMB_A': 'ambient-a-secret', 'ZZZ_TOKEN': 'tok-a'},
+      );
+      final b = run(
+        ['launch', '--wait', '--use-env', 'github', 'demo', '--', 'env'],
+        extraEnv: {'CUBE214_AMB_B': 'ambient-b-secret', 'ZZZ_KEY': 'key-b'},
+      );
+      expect(a.exit, 0, reason: a.stderr);
+      expect(b.exit, 0, reason: b.stderr);
+      expect(childEnv(a.stdout), childEnv(b.stdout));
+      expect(childEnv(a.stdout), {
+        ...expectedBase(),
+        'GITHUB_TOKEN': githubToken,
+      });
+      for (final s in [
+        'ambient-a-secret',
+        'ambient-b-secret',
+        'tok-a',
+        'key-b',
+      ]) {
+        expect(
+          childEnv(a.stdout).values,
+          isNot(contains(s)),
+          reason: 'the ambient secret-shaped value never reaches the child',
+        );
+      }
+    });
   });
 
   // -------------------------------------------------------------------------
