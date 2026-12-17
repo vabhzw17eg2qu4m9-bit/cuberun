@@ -168,9 +168,14 @@ void main() {
   test('the environment map IS the child environ (wait shape, '
       'includeParentEnvironment: false)', () async {
     // #214 IT-ENV-1/AC1/AC2 — the spawn shapes pass the FULL child env
-    // with includeParentEnvironment: false: the child sees EXACTLY the
-    // map — no inherited launcher key survives (the old "overlay merged
-    // over the inherited environ" premise is retired).
+    // with includeParentEnvironment: false: no inherited launcher key
+    // survives (the old "overlay merged over the inherited environ"
+    // premise is retired). An EXACT-list assertion is unconstructible
+    // through the backend seam: /bin/sh adds PWD/SHLVL/_ of its own, and
+    // a non-shell Dart dumper is no cleaner — the macOS Dart VM injects
+    // __CF_USER_TEXT_ENCODING at startup (CoreFoundation). Fallback:
+    // the map keys ARE forwarded verbatim and the ONLY other keys are the
+    // backend's own — no launcher residue.
     final dump = '${tmp.path}/env-exact.txt';
     final code = await launchConfined(
       profilePath: '/dev/null',
@@ -181,10 +186,24 @@ void main() {
     );
     expect(code, 0);
     final lines = File(dump).readAsStringSync().trim().split('\n')..sort();
-    expect(lines, [
-      'CUBE_TEST_EMPTY=', // set-but-empty is forwarded as empty (D4/EC1)
-      'CUBE_TEST_ONLY=1',
-    ]);
+    expect(
+      lines,
+      containsAll(<String>['CUBE_TEST_EMPTY=', 'CUBE_TEST_ONLY=1']),
+      reason: 'the map IS forwarded verbatim (set-but-empty as empty, D4/EC1)',
+    );
+    const shellAdded = {'PWD', 'SHLVL', '_'};
+    for (final line in lines) {
+      final key = line.substring(0, line.indexOf('='));
+      expect(
+        key == 'CUBE_TEST_EMPTY' ||
+            key == 'CUBE_TEST_ONLY' ||
+            shellAdded.contains(key),
+        isTrue,
+        reason:
+            'no launcher/host key may leak into the child (default-deny): '
+            'only the map and the backend shell\'s own additions may appear',
+      );
+    }
     expect(
       File(dump).readAsStringSync(),
       isNot(contains('HOME=')),
