@@ -64,6 +64,16 @@ void main() {
         );
         final remotePath = '$froot/$name.git';
         final seedDir = '$froot/$name-seed';
+        // E2E-12 (issue #214): the fixed identity/dates reach the confined
+        // git EXPLICITLY — an inject-only env file with the SAME literal
+        // values under the fixture root. It is a path item under the tmp
+        // write grant, where `inject:` stays allowed (B10) and `pass:` is
+        // refused. HOME stays the real host HOME on both sides, so the
+        // `--use-github` ~/.gitconfig read grant matches the baseline.
+        final gitEnvFile = h.writeEnvSetFile(
+          '$froot/gitid.yaml',
+          inject: gitEnv,
+        );
         sc.sharedPrep?.call(remotePath, seedDir);
         final repos = <String, String>{
           'baseline': fixture.baseline,
@@ -96,7 +106,7 @@ void main() {
             ];
             final r = side == 'baseline'
                 ? _plainGit(args, repo)
-                : _confinedGit(args, repo, side);
+                : _confinedGit(args, repo, side, envSetPath: gitEnvFile);
             exitList.add(r.exit);
             outBuf.write(r.stdout);
             outBuf.write(r.stderr);
@@ -199,6 +209,13 @@ void main() {
         'GIT_ASKPASS': '/usr/bin/false',
         'GIT_CONFIG_GLOBAL': '/dev/null',
       };
+      // E2E-12 (issue #214): the confined git receives the same three
+      // variables EXPLICITLY via an inject-only env file (path item under
+      // the tmp write grant — B10), never the ambient merge.
+      final e11EnvFile = h.writeEnvSetFile(
+        '$tmpRoot/e11env.yaml',
+        inject: e11Env,
+      );
       const credOff = ['-c', 'credential.helper='];
       for (final profile in kMatrixProfiles) {
         final baseDir = '${tmpRoot.path}/e11-$profile-baseline';
@@ -208,21 +225,19 @@ void main() {
           tmpRoot.path,
           e11Env,
         );
-        final conf = h.launchCubeSandbox(
-          [
-            'launch',
-            '--wait',
-            profile,
-            '--',
-            'git',
-            ...credOff,
-            'clone',
-            url,
-            confDir,
-          ],
-          cwd: tmpRoot.path,
-          env: e11Env,
-        );
+        final conf = h.launchCubeSandbox([
+          'launch',
+          '--wait',
+          '--use-env',
+          e11EnvFile,
+          profile,
+          '--',
+          'git',
+          ...credOff,
+          'clone',
+          url,
+          confDir,
+        ], cwd: tmpRoot.path);
         final baseErr = base.stderr;
         final confErr = _childStderr(conf.stderr);
         expect(
@@ -555,14 +570,27 @@ h.RunOut _plain(List<String> args, String cwd, Map<String, String> env) {
   return h.RunOut(r.exitCode, r.stdout as String, r.stderr as String);
 }
 
-h.RunOut _confinedGit(List<String> args, String cwd, String profile) {
+h.RunOut _confinedGit(
+  List<String> args,
+  String cwd,
+  String profile, {
+  String? envSetPath,
+}) {
   // Exit fidelity is the subject (confined == unconfined matrix), so the
   // launch runs under --wait (issue #53: default exit = spawn status).
-  return h.launchCubeSandbox(
-    ['launch', '--use-github', '--wait', profile, '--', 'git', ...args],
-    cwd: cwd,
-    env: gitEnv,
-  );
+  // E2E-12: the confined child's env is explicit — [envSetPath] (an
+  // inject-only env file) carries the git identity/dates; nothing rides
+  // the launcher-env merge.
+  return h.launchCubeSandbox([
+    'launch',
+    '--use-github',
+    '--wait',
+    if (envSetPath != null) ...['--use-env', envSetPath],
+    profile,
+    '--',
+    'git',
+    ...args,
+  ], cwd: cwd);
 }
 
 /// Strips the confined launcher banner (⛨ + indented lines) so only the
