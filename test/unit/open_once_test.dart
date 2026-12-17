@@ -100,6 +100,12 @@ void main() {
         File('${tmp.path}/b/manifest.yaml').resolveSymbolicLinksSync(),
       );
     });
+
+    test('a directory fails closed (the opened fd is never readable)', () {
+      // open(2) on a directory succeeds, but read(2) on the descriptor is
+      // refused — the fail-closed spelling, never empty bytes.
+      expect(() => openOnceText(tmp.path), throwsA(isA<FileSystemException>()));
+    });
   });
 
   group(

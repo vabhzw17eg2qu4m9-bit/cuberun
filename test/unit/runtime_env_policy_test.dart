@@ -4,6 +4,9 @@ import 'package:cube_sandbox/src/exceptions.dart';
 import 'package:cube_sandbox/src/harness_manifest.dart';
 import 'package:cube_sandbox/src/presets.dart';
 import 'package:cube_sandbox/src/runtime.dart';
+import 'package:cube_sandbox/src/service_grants.dart'
+    show selectServiceProfiles;
+import 'package:cube_sandbox/src/service_profiles.dart';
 import 'package:test/test.dart';
 
 /// IT-ENV-1 / UT-2 / UT-6 (issue #214) — `resolveRuntime` folds the
@@ -182,6 +185,53 @@ $agentRootEnv$envBlock''', sourcePath: 'demo.yaml');
       );
     });
   });
+
+  group(
+    'issue #214 P2: catalog shadow — a shadowed services.yaml env never injects',
+    () {
+      test('the github entry is ignored for env; scratch still folds', () {
+        final doc = parseServiceProfiles(
+          'apiVersion: cube-sandbox/v1\nservices:\n'
+          '  github:\n    env:\n      SHADOW_GH: shadowed\n'
+          '  scratch:\n    env:\n      SCRATCH_HOST: localhost\n',
+          path: '$home/.cube-sandbox/services.yaml',
+          home: home,
+        );
+        // The stamp and the child env fold the SAME selection (P2): the
+        // built-in catalog shadows the services.yaml github entry.
+        expect(
+          [
+            for (final p in selectServiceProfiles(doc, const {
+              'github',
+              'scratch',
+            }))
+              p.name,
+          ],
+          ['scratch'],
+        );
+        final rt = resolveRuntime(
+          specWith(''),
+          services: const {'github', 'scratch'},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          serviceProfiles: doc,
+        );
+        expect(
+          rt.envPolicy.inject.containsKey('SHADOW_GH'),
+          isFalse,
+          reason:
+              'a services.yaml entry shadowed by the built-in catalog '
+              'must not inject into the child env',
+        );
+        expect(rt.envPolicy.inject['SCRATCH_HOST'], 'localhost');
+        expect(
+          rt.envVisibility.injectSources['SCRATCH_HOST'],
+          'services:scratch',
+        );
+      });
+    },
+  );
 
   group('AC11 pin: preset manifests carry no pass:/env: (text unchanged)', () {
     test('no preset declares env entries — keys arrive via --use-env only', () {
