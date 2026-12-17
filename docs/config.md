@@ -459,6 +459,20 @@ manifest; the winner is FINAL — an absent host variable means the name
 does not exist, with no fall-back. `services.yaml` contributes `inject`
 only (its `pass:` is a second tier).
 
+### Recommended operator workflow (issue #214)
+
+Scrub secret-shaped values OUT of the ambient/user environment yourself
+— the child env is never inherited, so secrets left there are dead
+weight, and no flag re-enables inheritance. Declare the values sandboxed
+programs need ONLY in the env files cube-sandbox explicitly uses
+(`~/.cube-sandbox/env/*.yaml`, selected with `--use-env` by set name or
+`.yaml` path) or in a manifest `spec.env`. Secrets that must come from
+env files use `inject:` literals; keep `pass:` for host variables the
+operator intentionally leaves in place — there is no ambient
+inheritance. When the ambient env is clean of secret-shaped names, the
+migration warning does not print (it fires only when a launch drops
+secret-shaped names).
+
 Delivery: the child environ IS the constructed envp on every shape —
 spawn shapes via `Process.start` with `includeParentEnvironment: false`,
 the tty exec shape via `execve` on the absolute backend path with an
@@ -474,8 +488,10 @@ applies there. On hosts where
 the confined child can read that resident launcher environ — the host
 variables it passes. The default shapes have no resident launcher to read:
 headless launch is gone at spawn, the tty exec shape replaces the launcher
-image. For an untrusted harness, launch without `--wait` or accept the
-limit; the child's own environment stays default-deny on every shape.
+image. A clean launcher env mitigates this limit — nothing secret-shaped
+remains resident to read — but if the ambient env is NOT clean, still
+avoid `--wait` for an untrusted harness; the child's own environment
+stays default-deny on every shape.
 
 ## Env knobs
 

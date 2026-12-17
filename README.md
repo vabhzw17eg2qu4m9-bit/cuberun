@@ -340,6 +340,17 @@ does not exist, no fall-back). Env names and values never enter the
 profile text or `key10`, and all three launch shapes produce the
 identical child environment.
 
+**Recommended operator workflow (issue #214)**: scrub secret-shaped
+values OUT of the ambient/user environment yourself — the child env is
+never inherited, so secrets left there are dead weight. Declare the
+values sandboxed programs need ONLY in the env files cube-sandbox
+explicitly uses (`~/.cube-sandbox/env/*.yaml`, selected with `--use-env`
+by name or path) or in a manifest `spec.env`. Secrets that must come
+from env files use `inject:` literals; keep `pass:` for host variables
+the operator intentionally leaves in place. When the ambient env is
+clean of secret-shaped names, the migration warning does not print (it
+fires only when a launch drops secret-shaped names).
+
 **Known limit (`--wait`, issue #214)**: the blocking `--wait` shape keeps
 the launcher RESIDENT for the whole run, and that launcher environ must
 carry the host variables the `pass:` mechanism resolves. The `probe` verb
@@ -349,9 +360,10 @@ same limit applies there. On hosts where
 the confined child can read that resident launcher environ — i.e. the host
 variables it passes. The default shapes leave nothing resident to read:
 headless launch is gone at spawn, and from a terminal the exec shape
-replaces the launcher image. For an untrusted harness, launch WITHOUT
-`--wait` (the default shape) or accept the limit; the child's OWN
-environment is default-deny on every shape.
+replaces the launcher image. A clean launcher env mitigates this limit —
+nothing secret-shaped remains resident to read — but if the ambient env
+is NOT clean, still avoid `--wait` for an untrusted harness; the child's
+OWN environment is default-deny on every shape.
 
 **`agentRootEnv` trust (issue #214 AC11)**: the variable is auto-passed
 ONLY from trusted sources — built-in presets, user dot-dir files, inline

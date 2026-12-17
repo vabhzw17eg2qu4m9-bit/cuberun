@@ -167,13 +167,24 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    names-only stderr note, and no `pass:`/`inject:` entry from any source
    may target its name (exit 2). Env names/values never touch the staged
    profile key.
+   Recommended operator workflow (issue #214): scrub secret-shaped
+   values OUT of the ambient/user environment yourself — the child env is
+   never inherited, so secrets left there are dead weight. Declare the
+   values sandboxed programs need ONLY in the env files cube-sandbox
+   explicitly uses (`~/.cube-sandbox/env/*.yaml` via `--use-env`) or in a
+   manifest `spec.env`: `inject:` literals for secrets that must come from
+   env files, `pass:` only for host variables the operator intentionally
+   leaves. A clean ambient env means the migration warning does not print
+   (it fires only when a launch drops secret-shaped names).
    Known limit (`--wait`, issue #214): the blocking shape keeps the launcher
    resident, and its environ must carry the host variables `pass:` resolves;
    the `probe` verb likewise keeps the launcher resident while its
    diagnostic children run. On hosts where `sysctl(KERN_PROCARGS2)` returns
    the environ of a non-platform ancestor the confined child can read that
    launcher environ.
-   The default shapes leave no resident launcher environ — for an untrusted
-   harness, launch without `--wait` or accept the limit.
+   The default shapes leave no resident launcher environ; a clean
+   launcher env mitigates the limit — nothing secret-shaped remains
+   resident to read. For an untrusted harness with a NOT-clean ambient
+   env, launch without `--wait` or accept the limit.
 10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.

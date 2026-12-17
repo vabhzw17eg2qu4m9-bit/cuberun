@@ -110,6 +110,18 @@ Invariants:
   write-denies (AC14) make in-sandbox tampering impossible; PATH items
   under a write grant are refused, and a realpath escaping the dot-dir is
   refused.
+- **Operator workflow (#214):** the operator scrubs secret-shaped values
+  OUT of the ambient/user environment themselves — the child env is never
+  inherited, so secrets left there are dead weight. Sandbox-needed values
+  are declared ONLY in the env files cube-sandbox explicitly uses
+  (`~/.cube-sandbox/env/*.yaml`, selected with `--use-env` by name or
+  path) or in a manifest `spec.env`: `inject:` literals for secrets that
+  must come from env files, `pass:` only for host variables the operator
+  intentionally leaves. No ambient inheritance. A clean ambient env
+  means the migration warning does not print (it fires only when a launch
+  drops secret-shaped names); a clean launcher env mitigates the `--wait`
+  limit below — but when the ambient env is NOT clean, still avoid
+  `--wait` for an untrusted harness.
 - **`--wait` env limit (#214):** the blocking shape keeps the launcher
   resident, and its environ must carry the host variables `pass:` resolves;
   the `probe` verb likewise keeps the launcher resident while its
@@ -117,8 +129,10 @@ Invariants:
   `sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor
   the confined child can read that resident launcher environ. The default
   shapes leave no resident launcher environ (headless launch is gone at
-  spawn; the tty exec shape replaces the launcher image) — for an
-  untrusted harness, launch without `--wait` or accept the limit.
+  spawn; the tty exec shape replaces the launcher image); a clean
+  launcher env additionally mitigates the limit — nothing secret-shaped
+  remains resident to read. For an untrusted harness with a NOT-clean
+  ambient env, launch without `--wait` or accept the limit.
 - **Signal faithfulness:** under `--wait`, a child killed by signal n
   ⇒ launcher exits `128 + n` (POSIX; the PoC's hard-coded 143 is
   generalized). In the default spawn-and-exit mode the terminal owns

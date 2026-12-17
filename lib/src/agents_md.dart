@@ -250,6 +250,17 @@ variable means the name does not exist. Env names and values never enter
 the SBPL text or `key10`: env rides the launch, not the cache key, and
 all three launch shapes produce the identical child environment.
 
+Recommended operator workflow: scrub secret-shaped values OUT of the
+ambient/user environment — the child env is never inherited, so secrets
+left there are dead weight. Declare the values sandboxed programs need
+ONLY in the env files cube-sandbox explicitly uses
+(`~/.cube-sandbox/env/*.yaml`, selected with `--use-env`) or in a
+manifest `spec.env`. Secrets that must come from env files use
+`inject:` literals; keep `pass:` for host variables the operator
+intentionally leaves in place. When the ambient env is clean of
+secret-shaped names the migration warning never prints — it fires only
+when a launch drops secret-shaped names.
+
 Known limit (`--wait`): the blocking shape keeps the launcher resident for
 the whole run, and its environ must carry the host variables `pass:`
 resolves. The `probe` verb likewise keeps the launcher resident while its
@@ -258,9 +269,10 @@ diagnostic children run, so the same limit applies there. On hosts where
 the confined child can read that resident launcher
 environ — the host variables it passes. The default shapes leave nothing
 resident to read (headless launch is gone at spawn; the tty exec shape
-replaces the launcher image). For an untrusted harness, launch WITHOUT
-`--wait` or accept the limit; the child's own environment is
-default-deny on every shape.
+replaces the launcher image). A clean launcher env mitigates this
+limit — nothing secret-shaped remains resident to read — but if the
+ambient env is NOT clean, still avoid `--wait` for an untrusted
+harness; the child's own environment is default-deny on every shape.
 
 ## Safety
 
