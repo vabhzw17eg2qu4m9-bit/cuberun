@@ -39,7 +39,7 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    (`Harness`), `metadata.name` (`^[a-z][a-z0-9-]*$`),
    `metadata.description`, and `spec.command` / `agentRoot` /
    `agentRootEnv` / `widenToDotParent` / `extraRead` / `extraWrite` /
-   `network` (`open` only). An unknown key at ANY level is a hard
+   `env` (only `pass`/`inject`) / `network` (`open` only). An unknown key at ANY level is a hard
    `ConfigException` naming the YAML path (exit 2) — never ignored.
 2. **Paths are absolute or `~/`-prefixed**, no `..` segments, no
    trailing `/`, no quotes/newlines. `command` is a string or argv
@@ -139,5 +139,17 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    `write:` hitting a blocklisted root is rejected; a `read:` hit is
    honored with a loud ⚠ banner. The selection changes the staged
    profile key, so the next launch rebuilds.
-9. **Report.** File touched, keys changed, grants added (rw vs ro),
+9. **Env (default-deny).** The child's environment is default-deny: it
+   receives only the pinned base set present on the host plus explicit
+   grants — nothing else is forwarded. A profile may forward host
+   variables with `spec.env.pass:` (`SANDBOX_NAME: HOST_NAME`; shorthand
+   list accepted) and literals with `spec.env.inject:`. Reusable env sets
+   live in `~/.cube-sandbox/env/` (one file = one set, set name = file
+   stem; keys `apiVersion`/`description`/`pass`/`inject` only) and are
+   selected with `--use-env` (repeatable, comma-separated set names or
+   `.yaml` paths): `cube-sandbox launch --use-env anthropic <name>`. A
+   project profile may NOT carry `pass:` — its keys arrive ONLY via
+   `--use-env`; a path item's `pass:` is honored only OUTSIDE every write
+   grant. Env names/values never touch the staged profile key.
+10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.

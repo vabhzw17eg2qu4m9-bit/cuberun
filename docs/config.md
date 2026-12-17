@@ -120,6 +120,11 @@ spec:                         # required map
     - ~/.cache/myagent
   extraWritePrefix:           # optional list of read-write prefix grants
     - ~/.claude.json          # covers the file + its ~/.claude.json* siblings
+  env:                        # optional default-deny env forwarding (#214)
+    pass:                     # SANDBOX_NAME: HOST_NAME (map or shorthand list)
+      API_KEY: ANTHROPIC_API_KEY
+    inject:                   # NAME: literal value
+      SCRATCH_HOST: localhost
   network: open               # optional; "open" is the only value in v1
 ```
 
@@ -140,13 +145,14 @@ spec:                         # required map
 | `spec.extraRead` | list of paths | no | read-only grants; every entry sanitized like `agentRoot` |
 | `spec.extraWrite` | list of paths | no | read-write grants; same sanitation |
 | `spec.extraWritePrefix` | list of paths | no | read-write PREFIX grants (issue #139): each entry emits the native SBPL `(prefix ...)` filter — the path itself AND every path sharing its string prefix (e.g. `~/.claude.json` covers the exact file plus the `.claude.json.tmp.<rand>`/`.lock`/`.backup` siblings an atomic writer creates). Same sanitation as `extraWrite`, and the E10 blocklist additionally rejects a prefix that would COVER an ungrantable root (`~/.ss` would take in `~/.ssh`). A prefix grant reads too, with the same scope |
+| `spec.env` | map | no | default-deny env forwarding (issue #214): only keys `pass` and `inject`. `pass:` maps `SANDBOX_NAME: HOST_NAME` (identity when equal; shorthand list `pass: [FOO]` ≡ `FOO: FOO`; list or map, never mixed; duplicates exit 2). `inject:` maps `NAME: scalar`. Names match `^[A-Za-z_][A-Za-z0-9_]*$` on both sides; a base key may not appear in `pass:` on either side (exit 2); `inject:` may set `TZ`/`TERM`/`COLORTERM`/`LANG`/`LC_*` but never `PATH`/`HOME`/`TMPDIR`/`PWD`/`USER`/`LOGNAME`/`SHELL`/`TERMINFO`/`TERMINFO_DIRS`. `pass:` in a PROJECT-sourced profile is refused (exit 2) — project profiles get keys only via `--use-env` |
 | `spec.network` | string | no | only `open` in v1 (also the default when omitted). SBPL remote filters accept IP literals only while LLM endpoints sit on rotating CDN IPs; per-task network denies are the inner cubes' job, not Layer 0's |
 
 **Strict parsing:** an unknown key at ANY level — top, `metadata`, or
 `spec` — is an error naming the YAML path, with the sorted allow-list:
 
 ```
-<path>.spec.extraread: unknown key (allowed: [agentRoot, agentRootEnv, command, extraRead, extraWrite, extraWritePrefix, network, widenToDotParent])
+<path>.spec.extraread: unknown key (allowed: [agentRoot, agentRootEnv, command, env, extraRead, extraWrite, extraWritePrefix, network, widenToDotParent])
 ```
 
 Every schema violation (wrong `apiVersion`/`kind`, bad name, unknown
@@ -272,7 +278,7 @@ services:
     read: [~/ro/path]     # absolute or ~/ paths, sanitized like manifests
     write: [~/rw/path]
     env:                  # NAME (env-name charset) -> scalar value,
-      SCRATCH_HOST: localhost   # injected into the confined command env
+      SCRATCH_HOST: localhost   # inject-only overlay for the confined child
 ```
 
 Semantics:
@@ -292,8 +298,11 @@ Semantics:
   launch rebuilds; the `.src` provenance stamp names the profiles and
   their env KEYS (values never — the stamp stays secret-free);
 - the env overlay reaches the confined child on every launch shape
-  (spawn shapes via `Process.start`, the tty exec shape via setenv
-  before execvp).
+  (issue #214): the spawn shapes pass the constructed environment map to
+  `Process.start` with `includeParentEnvironment: false`, and the tty exec
+  shape `execve`s the preflight-resolved ABSOLUTE backend path with an
+  explicit envp — the child environ IS the constructed list, with no
+  mutation and no inheritance (execve failure is fail-closed 126).
 
 The generated agent manual `~/.cube-sandbox/AGENTS.md` documents the
 whole dot-dir (layout, profiles, services.yaml, folders.yaml, safety).
@@ -347,6 +356,76 @@ cube-sandbox show --folders projectB pi    # dry-run: the banner shows the widen
 cube-sandbox sbpl --folders projectB pi    # exact widened profile text
 cube-sandbox launch --folders projectA,projectB pi
 ```
+
+## Environment forwarding (default-deny, issue #214)
+
+The confined child's environment is DEFAULT-DENY: it receives ONLY the
+pinned base set present on the launcher's environ (`PATH`, `HOME`,
+`TMPDIR`, `PWD`, `USER`, `LOGNAME`, `SHELL`, `LANG` + every `LC_*`, `TZ`,
+`TERM`, `COLORTERM`, `TERMINFO`, `TERMINFO_DIRS` — a base key absent on
+the host is OMITTED, never synthesized), the explicitly passed
+variables, and config-declared injects. Every other launcher variable is
+invisible to the child; no flag re-enables full inheritance. The base set
+is secret-free, and env names/values never touch the profile text or
+`key10` — env rides the launch, not the cache key.
+
+One shared grammar across all sources (manifest `spec.env`, env files,
+services.yaml `env:`):
+
+- `pass:` maps `SANDBOX_NAME: HOST_NAME` — rename or identity. Shorthand
+  `pass: [FOO]` ≡ `FOO: FOO`; a list OR a map, never mixed; a duplicate
+  sandbox name is exit 2 naming file and line. A base key may not appear
+  on either side (exit 2).
+- `inject:` maps `NAME: literal value`. It MAY set
+  `TZ`/`TERM`/`COLORTERM`/`LANG`/`LC_*` (the value REPLACES the host
+  one) and may NOT name `PATH`/`HOME`/`TMPDIR`/`PWD`/`USER`/`LOGNAME`/
+  `SHELL`/`TERMINFO`/`TERMINFO_DIRS` (exit 2).
+- An absent HOST variable means the sandbox name does NOT exist in the
+  child (`printenv NAME` → exit 1) — never an empty string; a host
+  variable set to `""` is forwarded as empty. `pass`⊗`inject` on one
+  sandbox name (any sources) is exit 2.
+
+### Env files (`--use-env`)
+
+Reusable sets in `~/.cube-sandbox/env/` — one file = one set, the set
+name is the file stem:
+
+```yaml
+# ~/.cube-sandbox/env/anthropic.yaml     (set name: anthropic)
+apiVersion: cube-sandbox/v1              # required, exactly "cube-sandbox/v1"
+description: Anthropic key               # optional
+pass:
+  API_KEY: ANTHROPIC_API_KEY             # SANDBOX_NAME: HOST_NAME
+inject:
+  SCRATCH_HOST: localhost                # NAME: literal value
+```
+
+`--use-env` is repeatable; each occurrence consumes exactly ONE
+comma-separated token of set names and/or `.yaml` paths (no `NAME=VALUE`,
+no mapping syntax on the command line). A bare name reads ONLY
+`~/.cube-sandbox/env/<name>.yaml`; a path item's stem must match the
+set-name charset. Token-shape errors → exit 64; unknown set / missing
+file / bad stem → exit 2 naming the argument. `launch`/`show`/`sbpl`/
+`probe` parse and resolve identically; `init` rejects the flag.
+
+Trust boundary: `inject:` is allowed from any source, but a `pass:` from
+a path item is honored ONLY outside every write grant of the run (checked
+on the as-typed path AND the realpath — exit 2 naming the path
+otherwise). A PROJECT-sourced profile may NOT carry `pass:` (exit 2) —
+project profiles receive keys ONLY via `--use-env`. Inline `--yaml` and
+TTY stdin are trusted sources; piped stdin is not.
+
+Precedence for one sandbox name: `--use-env` (sorted set name — argument
+order never matters) > `services.yaml` (sorted profile order) >
+manifest; the winner is FINAL — an absent host variable means the name
+does not exist, with no fall-back. `services.yaml` contributes `inject`
+only (its `pass:` is a second tier).
+
+Delivery: the child environ IS the constructed envp on every shape —
+spawn shapes via `Process.start` with `includeParentEnvironment: false`,
+the tty exec shape via `execve` on the absolute backend path with an
+explicit envp. There is no inheritance path and no residue; an execve
+failure is fail-closed 126.
 
 ## Env knobs
 

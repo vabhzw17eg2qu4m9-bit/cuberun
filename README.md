@@ -127,8 +127,10 @@ pure function of the emitted profile — the manifest spec fields, the
 `--use-*` service flags (built-in and `services.yaml` selections), the
 `CUBE_SANDBOX_EXTRA_READ` / `_WRITE` env
 knobs, the selected folder groups (names + their resolved entries), and
-`realpath($TMPDIR)`. services.yaml `env:` values never enter the profile
-text (and never the `.src` stamp) — they ride the launch, not the key.
+`realpath($TMPDIR)`. Env never enters the profile: `services.yaml`
+`env:`, manifest `pass:`/`inject:` and `--use-env` file values never
+reach the profile text (and never the `.src` stamp) — env rides the
+launch, not the key.
 Per-launch volatile argv — `--session`
 uuids, `-e` extension args, anything after the profile name — rides the
 harness's argv verbatim and **never changes the key**: identical config +
@@ -187,7 +189,7 @@ services:
     description: rw scratch for data jobs
     read: [~/shared/notes]        # ro grants
     write: [~/work/scratch]       # rw grants
-    env:                          # injected into the confined command
+    env:                          # inject-only overlay for the child
       SCRATCH_HOST: localhost
 ```
 
@@ -198,7 +200,9 @@ cube-sandbox launch --use-scratch pi      # use it
 
 Strict schema (unknown key, bad name, unsafe path, non-scalar env value
 ⇒ exit 2 naming the file AND line); names match `[a-z0-9][a-z0-9-]*`;
-env names match `[A-Za-z_][A-Za-z0-9_]*` with scalar values. **The
+env names match `[A-Za-z_][A-Za-z0-9_]*` with scalar values (a service
+`env:` is inject-only — it adds literals, it never forwards host
+variables; see Env forwarding below). **The
 built-in catalog wins on name collision** — an entry named `github` is
 ignored. Custom and built-in flags union (grants stay additive-only),
 ride the same merge stage (manifest → services → folder groups → env
@@ -258,6 +262,57 @@ names the selected groups). Blocklist per direction: a `write:` touching
 `~/.ssh` / `~/.gnupg` / `~/Library/Keychains` is rejected (exit 2); a
 `read:` hit is honored, never silent — a loud ⚠ banner warning prints on
 every launch. Available on `launch` / `show` / `sbpl` / `probe`.
+
+## Env forwarding (default-deny, issue #214)
+
+The confined child's environment is default-deny: it receives ONLY the
+pinned base set present on the host (`PATH`, `HOME`, `TMPDIR`, `PWD`,
+`USER`, `LOGNAME`, `SHELL`, `LANG`/`LC_*`, `TZ`, `TERM`, `COLORTERM`,
+`TERMINFO`, `TERMINFO_DIRS` — an absent base key is omitted, never
+synthesized), the explicitly passed variables, and config-declared
+injects — every other launcher variable is invisible, and no flag
+re-enables full inheritance.
+
+`pass:` maps `SANDBOX_NAME: HOST_NAME` (rename or identity; shorthand
+`pass: [FOO]` accepted); `inject:` sets literal values. A HOST variable
+absent on the host means the sandbox name does not exist in the child —
+never an empty string. `inject:` may set `TZ`/`TERM`/`COLORTERM`/`LANG`/
+`LC_*` (replacing the host value); other base keys are rejected (exit 2).
+
+```yaml
+spec:
+  env:
+    pass:                      # SANDBOX_NAME: HOST_NAME
+      API_KEY: ANTHROPIC_API_KEY
+    inject:                    # NAME: literal value
+      SCRATCH_HOST: localhost
+```
+
+Reusable env sets live in `~/.cube-sandbox/env/` — one file = one set,
+the set name is the file stem — selected with `--use-env` (repeatable,
+comma-separated set names or `.yaml` paths; a path item may carry
+`pass:` only OUTSIDE every write grant, and a project profile may NOT
+carry `pass:` at all — its keys arrive ONLY via `--use-env`):
+
+```yaml
+# ~/.cube-sandbox/env/anthropic.yaml
+apiVersion: cube-sandbox/v1
+pass:
+  API_KEY: ANTHROPIC_API_KEY   # SANDBOX_NAME: HOST_NAME
+inject:
+  SCRATCH_HOST: localhost      # NAME: literal value
+```
+
+```sh
+cube-sandbox launch --use-env anthropic pi   # child: base set + API_KEY + SCRATCH_HOST
+```
+
+Collision chain for one sandbox name (earliest wins, sorted set-name
+order — argument order never matters): `--use-env` > `services.yaml` >
+manifest; the winner is FINAL (an absent host variable means the name
+does not exist, no fall-back). Env names and values never enter the
+profile text or `key10`, and all three launch shapes produce the
+identical child environment.
 
 ## Env knobs
 
