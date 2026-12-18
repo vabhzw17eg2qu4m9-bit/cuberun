@@ -196,11 +196,45 @@ List<_Rule> _readGrantRules(HarnessRuntime runtime) {
   return reads;
 }
 
+/// A declared grant COVERS a path when the grant path (either macOS
+/// spelling) equals it, is an ancestor of it (`P` under `G/`), or is a
+/// string prefix of it (prefix grants). Declared grants = every resolved
+/// grant list: extraRead + extraWrite + extraWritePrefix — manifest,
+/// `--use-*` services, folder groups and env knobs all merge into these.
+bool _declaredGrantCovers(String p, HarnessRuntime runtime) {
+  bool covers(String g) {
+    for (final gs in bothSpellingsOf(g)) {
+      if (p == gs || p.startsWith('$gs/')) return true;
+    }
+    return false;
+  }
+
+  for (final g in runtime.extraRead) {
+    if (covers(g)) return true;
+  }
+  for (final g in runtime.extraWrite) {
+    if (covers(g)) return true;
+  }
+  for (final g in runtime.extraWritePrefix) {
+    for (final gs in bothSpellingsOf(g)) {
+      if (p.startsWith(gs)) return true;
+    }
+  }
+  return false;
+}
+
 /// Dot-dir deny paths (issue #214 AC14): as-typed AND realpath of
 /// `~/.cube-sandbox` and `<proj>/.cube-sandbox`, each expanded to its
 /// `/` and `/private` spellings (bothSpellingsOf), deduped. A MISSING
 /// directory still contributes its as-typed path (the child cannot create
 /// it). Empty facts yield nothing (bare test fixtures).
+///
+/// Owner ruling: a dot-dir path COVERED by a declared grant (manifest,
+/// `--use-*` service, folder group, env knob — anything merged into
+/// extraRead/extraWrite/extraWritePrefix) has its carve-out denies
+/// SUPPRESSED for that path: what the permissions say is what holds, no
+/// exceptions. Deeper-only grants (`~/.cube-sandbox/env`) do NOT cover
+/// the parent dot-dir — the parent deny stays.
 List<String> _dotDirDenyPaths(HarnessRuntime runtime) {
   final paths = <String>{
     if (runtime.userDotDir.isNotEmpty) runtime.userDotDir,
@@ -211,6 +245,7 @@ List<String> _dotDirDenyPaths(HarnessRuntime runtime) {
   final spelled = <String>{};
   for (final p in paths) {
     for (final sp in bothSpellingsOf(p)) {
+      if (_declaredGrantCovers(sp, runtime)) continue;
       spelled.add(sp);
     }
   }
