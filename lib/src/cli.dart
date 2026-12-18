@@ -351,7 +351,7 @@ _resolveForRun(_Opts opts, String verb) async {
   // as --use-env path items (E2E-14, paths.dart): the trust check compares
   // the as-typed spelling next to the ABSOLUTE write grants, so a relative
   // spelling like `./agent.yaml` — a symlink under the cwd grant pointing
-  // out of it — can never sneak past the check.
+  // out of it — cannot sneak past the check.
   final file = opts.file == null ? null : lexicalAbsolutize(opts.file!, cwd);
   final resolved = HarnessResolver(
     cwd: cwd,
@@ -405,7 +405,7 @@ _resolveForRun(_Opts opts, String verb) async {
     // withGrants is the extension seam: the layer's loudness rides along.
   ).withGrants(warnings: folders?.warnings ?? const []);
   // Issue #69 loudness: a DIFFERING same-stem copy in another chain
-  // location is named — an edited manifest can never be silently ignored.
+  // location is named — an edited manifest cannot be silently ignored.
   final cacheWarnings = shadowWarnings(
     resolved,
     projectDir: '$cwd/.cube-sandbox',

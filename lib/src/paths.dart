@@ -2,7 +2,7 @@
 ///
 /// Sanitation is the E4 seam: every path that can end up inside an SBPL
 /// literal goes through [sanitizeManifestPath] FIRST — quotes, backslashes,
-/// control characters and `..` climbs are impossible-by-construction, never
+/// control characters and `..` climbs are excluded-by-construction, never
 /// escaped at emit.
 library;
 

@@ -19,7 +19,7 @@
 ///
 /// The as-typed label earns no trust — the verdict is the fully-resolved
 /// realpath of the file whose bytes were parsed, pinned by the inode
-/// identity check: verdict and content can never come from different
+/// identity check: verdict and content cannot come from different
 /// files.
 library;
 

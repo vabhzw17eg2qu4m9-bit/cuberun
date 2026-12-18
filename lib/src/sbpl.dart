@@ -16,7 +16,7 @@
 ///   `(deny file-read*)` makes the SBPL compiler ABORT — E1); system
 ///   dirs stay readable by design. The dot-dir read-denies (issue #214
 ///   AC14) ride LAST: `~/.cube-sandbox` and `<proj>/.cube-sandbox` are
-///   read-denied unconditionally, so no extraRead/HOME/rw grant exposes
+///   read-denied by path, so no extraRead/HOME/rw grant exposes
 ///   the secret env dot-dir to the confined child.
 /// - rules sorted by (path length, verb, kind, path) within each section,
 ///   writes section first — last-match-wins means more specific paths win.

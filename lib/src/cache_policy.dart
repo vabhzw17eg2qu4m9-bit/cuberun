@@ -8,7 +8,7 @@
 ///   re-staging the same key10 from a different source returns the
 ///   previous stamp so the CLI can warn (rebuild made observable);
 /// - `shadowedCopies` names any DIFFERING same-stem copy in the other
-///   precedence-chain locations, so "I edited the manifest" can never be
+///   precedence-chain locations, so "I edited the manifest" cannot be
 ///   silently ignored — the loser is printed, the winner is in `source :`.
 ///
 /// Byte-stability is untouched: identical source ⇒ identical stamp ⇒ no

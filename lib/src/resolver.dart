@@ -252,7 +252,7 @@ final class HarnessResolver {
       final stem = base.replaceAll(RegExp(r'\.yaml$'), '');
       try {
         final spec = HarnessSpec.fromYamlText(
-          io.File('$dirPath/$base').readAsStringSync(),
+          openOnceText('$dirPath/$base').text,
           sourcePath: '$dirPath/$base',
         );
         out.add(_Scanned(stem, spec.description));

@@ -303,6 +303,66 @@ spec:
   });
 
   group('B10: --use-env PATH sets under a write grant', () {
+    // Env-set pass refusals ride the SAME trustWrite source set as manifest
+    // refusals — each source is pinned here too (the reviewer's env-set
+    // mutation finding): removing any one source must turn a pin red.
+    test('a service write grant alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {'uv'},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '$home/.cache/uv/leak.yaml',
+              realPath: '$home/.cache/uv/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
+    test('a folder-group write grant alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          folderWrite: ['${tmp.path}/fg'],
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '${tmp.path}/fg/leak.yaml',
+              realPath: '${tmp.path}/fg/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
     test('a PATH set declaring pass: under a write grant is refused', () {
       expect(
         () => resolve(
@@ -821,7 +881,13 @@ $specLines
             env: hostEnv,
             manifestSource: fileAt('${tmp.path}/wg/m.yaml'),
           ),
-          throwsA(isA<ConfigException>()),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('--file'), contains('under a write grant')),
+            ),
+          ),
         );
       },
     );
@@ -838,7 +904,13 @@ $specLines
             env: hostEnv,
             manifestSource: fileAt('$home/.cache/uv/m.yaml'),
           ),
-          throwsA(isA<ConfigException>()),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('--file'), contains('under a write grant')),
+            ),
+          ),
         );
       },
     );
@@ -856,22 +928,38 @@ $specLines
             folderWrite: ['${tmp.path}/fg'],
             manifestSource: fileAt('${tmp.path}/fg/m.yaml'),
           ),
-          throwsA(isA<ConfigException>()),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('--file'), contains('under a write grant')),
+            ),
+          ),
         );
       },
     );
 
     test('extraWritePrefix source alone refuses a --file pass: under it', () {
+      // NO trailing slash in the fixture: the parser refuses `pf/`, and a
+      // parse error would pass this pin without the trust check ever
+      // running (the reviewer's false-test finding). The message assert
+      // below pins the TRUST refusal text, not a parse error.
       expect(
         () => resolveRuntime(
-          specWith('  extraWritePrefix:\n    - ${tmp.path}/pf/\n'),
+          specWith('  extraWritePrefix:\n    - ${tmp.path}/pf\n'),
           services: const {},
           cwd: proj,
           home: home,
           env: hostEnv,
           manifestSource: fileAt('${tmp.path}/pf/x/m.yaml'),
         ),
-        throwsA(isA<ConfigException>()),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
       );
     });
 
@@ -885,13 +973,19 @@ $specLines
           env: {...hostEnv, 'CUBE_SANDBOX_EXTRA_WRITE': '/'},
           manifestSource: fileAt('${tmp.path}/anywhere/m.yaml'),
         ),
-        throwsA(isA<ConfigException>()),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
       );
     });
 
-    test('the /System/Volumes/Data alias is stripped before the compare', () {
-      // The grant is typed under systemTemp; the manifest path is spelled
-      // through the firmlink alias — the alias must not flip the verdict.
+    test('the /System/Volumes/Data alias is stripped file-side', () {
+      // The manifest path is spelled through the firmlink alias; the grant
+      // is typed normally — the alias must not flip the verdict.
       expect(
         () => resolveRuntime(
           specWithPass(),
@@ -905,7 +999,61 @@ $specLines
           },
           manifestSource: fileAt('/System/Volumes/Data${tmp.path}/kw/m.yaml'),
         ),
-        throwsA(isA<ConfigException>()),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('the /System/Volumes/Data alias is stripped grant-side', () {
+      // The mirror: the GRANT is spelled through the alias, the file path
+      // is normal — the strip must widen the grant either way.
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {
+            ...hostEnv,
+            'TMPDIR': '${tmp.path}/tmpdir',
+            'CUBE_SANDBOX_EXTRA_WRITE': '/System/Volumes/Data${tmp.path}/kw',
+          },
+          manifestSource: fileAt('${tmp.path}/kw/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('the prefix branch strips the alias too', () {
+      // Prefix grants ride the `startsWith` branch — the alias strip must
+      // apply there as well (the reviewer's half-covered finding).
+      expect(
+        () => resolveRuntime(
+          specWith('  extraWritePrefix:\n    - ${tmp.path}/pf\n'),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          manifestSource: fileAt('/System/Volumes/Data${tmp.path}/pf/x/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
       );
     });
 

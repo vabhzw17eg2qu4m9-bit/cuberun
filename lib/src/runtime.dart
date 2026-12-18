@@ -99,7 +99,7 @@ final class EnvPolicy {
 /// reads ONLY `~/.cube-sandbox/env/<name>.yaml` — the trusted user dot-dir,
 /// honored for `pass:` via its OPENED realpath inside the dot-dir EVEN under
 /// a broad write grant (issue #214 invariant 7 alignment: the AC14 SBPL
-/// dot-dir write-denies make in-sandbox tampering impossible); a path item
+/// dot-dir write-denies make in-sandbox tampering denied); a path item
 /// is grant-checked (a `pass:` under a write grant is refused).
 enum EnvSetOrigin {
   /// Bare set name under `~/.cube-sandbox/env/` — trusted via its opened
@@ -152,7 +152,7 @@ final class EnvSetSelection {
 /// decided from the realpath of the opened file, never the lookup label:
 /// preset/inline/TTY-stdin are trusted; `user` is trusted when its realpath
 /// lies inside the user dot-dir — EVEN under a broad write grant (the AC14
-/// SBPL dot-dir write-denies make in-sandbox tampering impossible) — and is
+/// SBPL dot-dir write-denies make in-sandbox tampering denied) — and is
 /// refused when the realpath escapes the dot-dir; with empty dot-dir facts
 /// the verdict falls back to the grant check; project/piped-stdin are not;
 /// a `--file` path is grant-dependent (a `pass:` under a write grant is
@@ -603,7 +603,7 @@ HarnessRuntime _resolve(
 /// preset/inline/TTY-stdin source always may; a `user` source may when its
 /// OPENED realpath lies inside the user dot-dir — trusted EVEN under a
 /// broad write grant, because the AC14 SBPL dot-dir write-denies make
-/// in-sandbox tampering impossible (issue #214 P1 alignment with
+/// in-sandbox tampering denied (issue #214 P1 alignment with
 /// invariant 7); an escaped realpath is refused; with empty dot-dir facts
 /// the verdict falls back to the grant check; a `--file` path may only when
 /// its as-typed path AND realpath lie outside every write grant; a
@@ -632,7 +632,7 @@ bool _manifestTrusted(
 /// The `user` verdict (issue #214 P1 alignment with invariant 7): the
 /// OPENED realpath decides — inside the trusted user dot-dir the source is
 /// honored for `pass:` EVEN under a broad write grant, because the AC14
-/// SBPL dot-dir write-denies make in-sandbox tampering impossible; an
+/// SBPL dot-dir write-denies make in-sandbox tampering denied; an
 /// escaped realpath (a symlink out of the dot-dir) is refused. When the
 /// dot-dir facts are empty (bare fixtures — the dot-dir realpath is
 /// unknown) the verdict falls back to the grant check alone.
@@ -933,7 +933,7 @@ List<EnvSetSelection> _dedupeEnvSets(List<EnvSetSelection> envSets) {
 /// via its OPENED realpath (issue #214 P1 alignment with invariant 7):
 /// inside the user dot-dir the set is honored EVEN under a broad write
 /// grant — the AC14 SBPL dot-dir write-denies make in-sandbox tampering
-/// impossible; an escaped realpath is refused.
+/// denied; an escaped realpath is refused.
 void _refuseSetPassUnderWriteGrant(
   List<EnvSetSelection> sets,
   List<String> writeGrants,
@@ -958,7 +958,7 @@ void _refuseSetPassUnderWriteGrant(
 /// - envDir origin with dot-dir facts present: the OPENED realpath decides
 ///   alone — inside the trusted user dot-dir the pass is honored EVEN under
 ///   a broad write grant (issue #214 invariant 7 alignment: the AC14 SBPL
-///   dot-dir write-denies make in-sandbox tampering impossible); an escaped
+///   dot-dir write-denies make in-sandbox tampering denied); an escaped
 ///   realpath (a symlink out of the dot-dir) is refused.
 /// - PATH origin (and envDir with empty dot-dir facts — bare fixtures): the
 ///   grant check decides — either spelling under a write grant is refused;
@@ -1004,7 +1004,7 @@ _FoldedNames _foldNames(List<_FoldInput> inputs) {
 /// Issue #214 P2: iterate the SELECTED profiles — the same selection the
 /// `.src` stamp folds ([selectServiceProfiles], catalog-shadowed ids
 /// skipped) — so a services.yaml entry shadowed by the built-in catalog
-/// can never inject into the child env.
+/// cannot inject into the child env.
 List<_FoldInput> _serviceInjectInputs(
   ServiceProfilesDoc? serviceProfiles,
   Set<String> services,

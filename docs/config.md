@@ -193,7 +193,7 @@ facts at launch:
   path *metadata* stays allowed so `realpath` works, *data* reads do
   not. All writes outside rw. **Network open** (deliberate, Layer 0).
 - **Dot-dir carve-out (issue #214 AC14)** — `<proj>/.cube-sandbox` and
-  `~/.cube-sandbox` are write- AND read-denied UNCONDITIONALLY: the deny
+  `~/.cube-sandbox` are write- AND read-denied by path: the deny
   rules are emitted LAST (Seatbelt is last-match-wins) on the as-typed
   path AND its realpath, in both macOS spellings, deduped — so the
   carve-out survives a broad parent grant (`extraWrite: ~`), a

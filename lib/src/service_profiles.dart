@@ -17,6 +17,7 @@ import 'package:yaml/yaml.dart';
 import 'exceptions.dart';
 import 'env_grammar.dart';
 import 'manifest_schema.dart';
+import 'open_once.dart';
 import 'paths.dart';
 
 /// The single user-level services file (lexical spelling).
@@ -362,7 +363,7 @@ ServiceProfilesDoc? loadServiceProfiles({required String home}) {
   final file = io.File(filePath);
   if (!file.existsSync()) return null;
   return parseServiceProfiles(
-    file.readAsStringSync(),
+    openOnceText(filePath).text,
     path: filePath,
     home: home,
   );

@@ -2,6 +2,11 @@
 
 Mandatory for every agent/orchestrator working on `cube-sandbox`. These checks come from real defects. An agent performs all applicable checks for each change in `lib/` or `bin/`. Some checks are currently failing; they are merge blockers until fixed or owner-ruled as documented limits.
 
+## Current failures (merge blockers until fixed or owner-ruled)
+
+- **J4** — CRAP `check` reports 16 N/A rows (15 in `lib/src/cli.dart`, 1 in `bin/cube_sandbox.dart`): CLI/bin entry points are not pure functions. Owner exception or refactor pending.
+- **B11** — env-file/user-profile ownership and group/other-writability are NOT checked: `dart:io` exposes no file uid and the mode bits are unverified. Documented limit; the dot-dir trust boundary (realpath-based) is unaffected.
+
 ## Process rules
 
 1. **Never merge, push `main`, tag, or release without the owner's explicit signal.** CI green is necessary, not sufficient.
@@ -48,7 +53,7 @@ Sources: project profile, user profile, preset, `--file`, `--use-env <name>`, `-
 | B8 | Piped stdin with `pass:` | Refused |
 | B9 | Grant source includes services, folder groups | Refused for each |
 | B10 | `--file`/`--use-env <path>` under write grant | `pass:` refused (exit 2); inject/grants/command still honored |
-| B11 | Env file/user profile not owned by current user, or writable by group/others | Refused |
+| B11 | Env file/user profile not owned by current user, or writable by group/others | Known limit — NOT checked (see Current failures) |
 | B12 | `~/.cube-sandbox` not owned by current user, or writable by others | Refused |
 
 ## C. Path spelling
@@ -194,7 +199,7 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | L4 | `--file`/`--use-env <path>` file under write grant | `pass:` refused (exit 2); inject/grants/command still honored |
 | L5 | Profile name `../x`, absolute, leading `-` | Refused |
 | L6 | File stem from `--file` | Validated as name |
-| L7 | `inject:` in project profile | Names only from allowed set, or refused |
+| L7 | `inject:` in project profile | Literals honored (no host read); `pass:` refused |
 
 ## M. Secret locations and parent grants
 
