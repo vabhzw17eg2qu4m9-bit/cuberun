@@ -160,7 +160,7 @@ void main() {
 
     test('manifest inject VALUE edit: env stamp keys-only, fp still changes '
         '(raw text is hashed)', () {
-      // The env stamp is keys-only: the VALUE edit is invisible to it…
+      // The env stamp is keys-only: the VALUE edit is hidden from it…
       final stampUtc = envStamp(
         pass: const {},
         inject: {'TZ': 'UTC'},

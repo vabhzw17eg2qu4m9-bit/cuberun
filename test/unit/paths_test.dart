@@ -3,7 +3,7 @@ import 'package:cube_sandbox/src/paths.dart';
 import 'package:cube_sandbox/src/service_grants.dart';
 import 'package:test/test.dart';
 
-/// E4 — path sanitation (SBPL literal injection impossible-by-construction)
+/// E4 — path sanitation (SBPL literal injection excluded-by-construction)
 /// and env-knob parsing.
 void main() {
   group('E4 sanitizeManifestPath', () {

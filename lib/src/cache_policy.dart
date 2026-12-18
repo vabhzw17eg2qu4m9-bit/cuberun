@@ -20,6 +20,7 @@ import 'dart:io' as io;
 
 import 'package:crypto/crypto.dart' show sha256;
 
+import 'open_once.dart';
 import 'resolver.dart';
 import 'runtime.dart' show EnvSetSelection;
 import 'sbpl.dart';
@@ -168,7 +169,7 @@ List<String> shadowedCopies({
     if (p == winnerPath) continue;
     final f = io.File(p);
     if (!f.existsSync()) continue;
-    if (winnerText != null && f.readAsStringSync() == winnerText) continue;
+    if (winnerText != null && openOnceText(p).text == winnerText) continue;
     shadows.add(p);
   }
   return shadows;

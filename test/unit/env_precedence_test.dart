@@ -15,7 +15,7 @@ import 'package:test/test.dart';
 ///
 /// These pins are MUTATION-TESTED: flipping the first-wins fold in
 /// `resolveRuntime` to last-wins makes the earliest-wins and no-fall-back
-/// tests below FAIL (verified), so a precedence regression can never pass
+/// tests below FAIL (verified), so a precedence regression cannot pass
 /// the suite silently. Everything is pure over `resolveRuntime` — no CLI,
 /// no subprocess, no fixture files on disk (the env sets are constructed
 /// directly; their paths sit outside every write grant so a `pass:` is

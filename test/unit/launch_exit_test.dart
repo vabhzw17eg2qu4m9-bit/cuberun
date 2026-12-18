@@ -61,7 +61,7 @@ void main() {
     'exec shape: unusable backend fails closed 126, nothing spawned',
     () async {
       // #113 — the exec path never Process.start()s: execvp either replaces
-      // this image (E2E-pinned, impossible to unit-test in-process) or
+      // this image (E2E-pinned, hard to unit-test in-process) or
       // fails with the image untouched. An ENOENT backend exercises the
       // failure arm: 126, the exec-specific diagnostic, and no child ever
       // existed — nothing ran unconfined.

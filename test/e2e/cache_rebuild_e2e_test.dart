@@ -27,7 +27,7 @@ void main() {
     // The fixture home must sit OUTSIDE the unconditional realpath($TMPDIR)
     // rw grant (runtime.dart E2) — under systemTemp even the stale narrow
     // profile authorizes the reporter's credential write, so E2E-1's
-    // denial can never trigger on a real kernel. Package .cache/ is
+    // denial cannot trigger on a real kernel. Package .cache/ is
     // gitignored and outside $TMPDIR on dev hosts and CI.
     tmp = await Directory(
       '${Directory.current.path}/.cache',

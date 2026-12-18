@@ -16,7 +16,7 @@ import 'package:test/test.dart';
 /// a `user` manifest or an envDir-origin env set whose OPENED realpath
 /// lies inside the user dot-dir is trusted for `pass:` EVEN under a broad
 /// write grant — the AC14 SBPL dot-dir write-denies make in-sandbox
-/// tampering impossible. And B10: a `--use-env` PATH set under a write
+/// tampering denied. And B10: a `--use-env` PATH set under a write
 /// grant may not declare `pass:` (the PATH grant refusal is unchanged).
 /// Everything is driven through the public `resolveRuntime` signature with
 /// an explicit [ManifestSourceInfo] / [EnvSetSelection] — no CLI, no
@@ -43,6 +43,20 @@ metadata:
 spec:
   command: /usr/bin/true
   agentRoot: ~/.demo
+  env:
+    pass:
+      API_KEY: ANTHROPIC_API_KEY
+''', sourcePath: 'demo.yaml');
+
+  HarnessSpec specWith(String specLines) => HarnessSpec.fromYamlText('''
+apiVersion: cube-sandbox/v1
+kind: Harness
+metadata:
+  name: demo
+spec:
+  command: /usr/bin/true
+  agentRoot: ~/.demo
+$specLines
   env:
     pass:
       API_KEY: ANTHROPIC_API_KEY
@@ -363,6 +377,122 @@ spec:
       );
     });
 
+    test('the agent-root grant alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '$home/.demo/leak.yaml',
+              realPath: '$home/.demo/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
+    test('manifest extraWrite alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWith('  extraWrite:\n    - ${tmp.path}/wg\n'),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '${tmp.path}/wg/leak.yaml',
+              realPath: '${tmp.path}/wg/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
+    test('the EXTRA_WRITE knob alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {
+            ...hostEnv,
+            'TMPDIR': '${tmp.path}/tmpdir',
+            'CUBE_SANDBOX_EXTRA_WRITE': '${tmp.path}/kw',
+          },
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '${tmp.path}/kw/leak.yaml',
+              realPath: '${tmp.path}/kw/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
+    test('extraWritePrefix alone refuses an env-set pass:', () {
+      expect(
+        () => resolveRuntime(
+          specWith('  extraWritePrefix:\n    - ${tmp.path}/pf\n'),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          envSets: [
+            EnvSetSelection(
+              setName: 'leak',
+              path: '${tmp.path}/pf/leak.yaml',
+              realPath: '${tmp.path}/pf/leak.yaml',
+              origin: EnvSetOrigin.path,
+              pass: const {'API_KEY': 'ANTHROPIC_API_KEY'},
+            ),
+          ],
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--use-env'), contains('pass: refused')),
+          ),
+        ),
+      );
+    });
+
     test('a PATH set declaring pass: under a write grant is refused', () {
       expect(
         () => resolve(
@@ -394,7 +524,7 @@ spec:
         // systemTemp, so the tmp write grant (realpath($TMPDIR)) COVERS the
         // set — the OPENED realpath inside the user dot-dir is still trusted
         // for `pass:` (AC14 SBPL dot-dir write-denies make in-sandbox
-        // tampering impossible). This is the gh_compat e2e fixture shape.
+        // tampering denied). This is the gh_compat e2e fixture shape.
         Directory('$home/.cube-sandbox/env').createSync(recursive: true);
         final rt = resolve(
           manifestSource: null,
@@ -827,20 +957,6 @@ $agentRootEnv  env:
     // Each source merged into the trust grant set must SINGLE-HANDEDLY
     // refuse a `--file` `pass:` under it — removing any one source from the
     // set turns its pin red (the reviewer's uncaught-mutation finding).
-    HarnessSpec specWith(String specLines) => HarnessSpec.fromYamlText('''
-apiVersion: cube-sandbox/v1
-kind: Harness
-metadata:
-  name: demo
-spec:
-  command: /usr/bin/true
-  agentRoot: ~/.demo
-$specLines
-  env:
-    pass:
-      API_KEY: ANTHROPIC_API_KEY
-''', sourcePath: 'demo.yaml');
-
     ManifestSourceInfo fileAt(String path) => ManifestSourceInfo(
       kind: ManifestSourceKind.file,
       path: path,
@@ -1046,6 +1162,74 @@ $specLines
           home: home,
           env: hostEnv,
           manifestSource: fileAt('/System/Volumes/Data${tmp.path}/pf/x/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('a LOWERCASE alias grant is stripped too (review blocker)', () {
+      // APFS is case-insensitive: a project profile typing the alias grant
+      // in lowercase must not slip past the strip (PR #229 review).
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {
+            ...hostEnv,
+            'TMPDIR': '${tmp.path}/tmpdir',
+            'CUBE_SANDBOX_EXTRA_WRITE': '/system/volumes/data${tmp.path}/kw',
+          },
+          manifestSource: fileAt('${tmp.path}/kw/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('a LOWERCASE alias on the prefix branch is stripped too', () {
+      expect(
+        () => resolveRuntime(
+          specWith(
+            '  extraWritePrefix:\n    - /system/volumes/data${tmp.path}/pf\n',
+          ),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          manifestSource: fileAt('${tmp.path}/pf/x/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test('the EXACT alias grant covers everything (maps to /)', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {...hostEnv, 'CUBE_SANDBOX_EXTRA_WRITE': '/System/Volumes/Data'},
+          manifestSource: fileAt('${tmp.path}/anywhere/m.yaml'),
         ),
         throwsA(
           isA<ConfigException>().having(

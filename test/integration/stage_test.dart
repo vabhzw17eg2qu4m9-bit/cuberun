@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:cube_sandbox/src/stage.dart';
 import 'package:test/test.dart';
 
-/// E7 — content-addressed staging: collisions impossible by key, identical
+/// E7 — content-addressed staging: collisions excluded by key, identical
 /// text never rewritten (mtime stable), atomic rename leaves no tmp files,
 /// the cache dir self-gitignores.
 void main() {

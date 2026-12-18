@@ -175,12 +175,12 @@ void main() {
 # the marker. Menus whose default is DANGEROUS (API-key confirm defaults to
 # "No", folder trust defaults to "No, exit") are answered by moving the
 # cursor to the safe option and VERIFYING the redraw placed ❯ there before
-# pressing Enter — a blind Enter can never confirm "No, exit". Each dialog
+# pressing Enter — a blind Enter cannot confirm "No, exit". Each dialog
 # frame carries exactly one state token (its anchor), so expect's
 # auto-consumption to the match point keeps stale tokens from earlier
 # frames out of later observations. The marker match is the CONTIGUOUS
 # literal `hellotest123`: pty echo is killed below and neither the launcher
-# banner nor escape soup can contain it, so a dead/wedged TUI can never
+# banner nor escape soup can contain it, so a dead/wedged TUI cannot
 # exit 0 (the old ordered-character regex matched banner noise — Tcl's `.`
 # spans newlines).
 #
@@ -207,7 +207,7 @@ proc waitcap {cap} {
 proc verify_cursor {verify tries} {
     # Wait for the redraw that puts ❯ on the safe option (regex $verify).
     # Enter is only ever sent after this returns 1, so a dropped or wrapped
-    # arrow can never confirm a dangerous default. Returns 1 when verified.
+    # arrow cannot confirm a dangerous default. Returns 1 when verified.
     set ok 0
     for {set t 1} {$t <= $tries && !$ok} {incr t} {
         set timeout 8

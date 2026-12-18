@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 /// Issue #69 AC4 — banner derivation is pure and truthful: rw/ro/source
 /// lines are built ONLY from the resolved runtime + winning source, and
 /// warnings (runtime + cache loudness) render as `⚠` lines. Unit-pinned
-/// here so the CLI can never print optimism the facts don't support.
+/// here so the CLI cannot print optimism the facts don't support.
 void main() {
   const spec = HarnessSpec(
     name: 'codemie',

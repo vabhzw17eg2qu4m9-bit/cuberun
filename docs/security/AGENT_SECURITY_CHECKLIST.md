@@ -5,7 +5,12 @@ Mandatory for every agent/orchestrator working on `cube-sandbox`. These checks c
 ## Current failures (merge blockers until fixed or owner-ruled)
 
 - **J4** — CRAP `check` reports 16 N/A rows (15 in `lib/src/cli.dart`, 1 in `bin/cube_sandbox.dart`): CLI/bin entry points are not pure functions. Owner exception or refactor pending.
-- **B11** — env-file/user-profile ownership and group/other-writability are NOT checked: `dart:io` exposes no file uid and the mode bits are unverified. Documented limit; the dot-dir trust boundary (realpath-based) is unaffected.
+- **J7** — the pre-commit hook is not wired: `core.hooksPath` is unset, so `.githooks/pre-commit` never runs and the CRAP gate is skipped silently when `crap4dart` is absent.
+- **J9/R8** — the kernel-proof script is not in the repository; kernel claims rest on external runs, not a repo gate.
+- **B11/B12** — env-file/user-profile and `~/.cube-sandbox` ownership/writability are NOT checked: `dart:io` exposes no file uid and the mode bits are unverified (666 env file / 777 dot-dir are accepted). Documented limit; the realpath-based trust boundary is unaffected.
+- **A3/A4** — the legacy `environment: null` launch seam still inherits the parent environ (`launch_exit_test`: "no environment: the child environ is untouched"); A4 requires refusal. Pending.
+- **A8/A12** — dangerous `inject:` names (`NODE_OPTIONS`, `BASH_ENV`, `GIT_SSH_COMMAND`, `DYLD_*`, …) from a project profile are honored, not refused; impact is limited to the sandboxed program itself. Pending.
+- **B6** — the null/unknown source-kind trust verdict lacks a dedicated pin (reviewer-flagged; reproduction pending).
 
 ## Process rules
 
@@ -54,7 +59,7 @@ Sources: project profile, user profile, preset, `--file`, `--use-env <name>`, `-
 | B9 | Grant source includes services, folder groups | Refused for each |
 | B10 | `--file`/`--use-env <path>` under write grant | `pass:` refused (exit 2); inject/grants/command still honored |
 | B11 | Env file/user profile not owned by current user, or writable by group/others | Known limit — NOT checked (see Current failures) |
-| B12 | `~/.cube-sandbox` not owned by current user, or writable by others | Refused |
+| B12 | `~/.cube-sandbox` not owned by current user, or writable by others | Known limit — NOT checked (see Current failures) |
 
 ## C. Path spelling
 

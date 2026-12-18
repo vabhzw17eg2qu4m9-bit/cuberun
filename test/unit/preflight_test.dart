@@ -165,7 +165,7 @@ void main() {
       expect(
         lines.where((l) => l.startsWith('PATH=')),
         isEmpty,
-        reason: 'the parent environ is invisible to the child',
+        reason: 'the parent environ is hidden from the child',
       );
     });
 

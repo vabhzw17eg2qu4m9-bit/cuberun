@@ -801,11 +801,14 @@ bool _matchesAnyWriteGrant(
 
 /// macOS firmlink alias: `/System/Volumes/Data/X` IS `/X`. Stripping the
 /// alias from BOTH sides of the trust compare only WIDENS what a grant
-/// covers (fail-closed: more `pass:` refusals, never fewer).
+/// covers (fail-closed: more `pass:` refusals, never fewer). The match is
+/// CASE-INSENSITIVE (APFS is case-insensitive): a grant typed in lowercase
+/// must not slip the alias past the strip (PR #229 review blocker).
 String _stripDataVolume(String p) {
-  const alias = '/System/Volumes/Data';
-  if (p == alias) return '/';
-  if (p.startsWith('$alias/')) return p.substring(alias.length);
+  const alias = '/system/volumes/data';
+  final lower = p.toLowerCase();
+  if (lower == alias) return '/';
+  if (lower.startsWith('$alias/')) return p.substring(alias.length);
   return p;
 }
 
