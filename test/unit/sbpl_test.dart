@@ -394,4 +394,71 @@ void main() {
       );
     });
   });
+
+  group('N3: emit refuses backslash/control paths (SBPL quoting)', () {
+    // A backslash escapes the SBPL closing quote — `(subpath "/a\")` is
+    // "Error reading string" (sandbox-exec exit 65), a crafted continuation is
+    // "unbound variable" — so a backslash emits an unparseable/mis-parsed
+    // profile. Emit refuses it (fail closed), the SAME policy as the
+    // parse-time sanitation (containsForbiddenPathChar).
+    test('a backslash in a write grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a\\b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a trailing backslash in a read grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraRead: ['/Users/dev/a\\'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a backslash in the dot-dir realpath is refused', () {
+      expect(
+        () => emitProfile(
+          HarnessRuntime(
+            projDir: '/Users/dev/proj',
+            agentRoot: '/Users/dev/.pi',
+            tmp: '/private/var/folders/ab/T123',
+            projDotDirReal: '/Users/dev/proj/x\\y',
+          ),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a control char (tab) in the agent root is refused', () {
+      expect(
+        () => emitProfile(rt(agentRoot: '/Users/dev/a\tb')),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    // MUTATION PINS: if the CR/NUL control-char guard is removed from
+    // containsForbiddenPathChar, these two fail (the path would emit and the
+    // kernel would mis-read the literal). Built via fromCharCode so the source
+    // carries no raw control byte.
+    test('a carriage return in a write grant path is refused (CR pin)', () {
+      final cr = String.fromCharCode(0x0d);
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a${cr}b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a NUL in a write grant path is refused (NUL pin)', () {
+      final nul = String.fromCharCode(0x00);
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a${nul}b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a clean path with no forbidden char emits (no false positive)', () {
+      final text = emitProfile(rt(extraWrite: ['/Users/dev/work'])).text;
+      expect(text, contains('(allow file-write* (subpath "/Users/dev/work"))'));
+    });
+  });
 }

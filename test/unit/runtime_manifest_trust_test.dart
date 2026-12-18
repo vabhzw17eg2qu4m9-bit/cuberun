@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cube_sandbox/src/exceptions.dart';
 import 'package:cube_sandbox/src/harness_manifest.dart';
+import 'package:cube_sandbox/src/paths.dart' show lexicalAbsolutize;
 import 'package:cube_sandbox/src/runtime.dart';
 import 'package:test/test.dart';
 
@@ -171,6 +172,33 @@ spec:
       );
     });
 
+    test('a RELATIVE --file spelling absolutized against the cwd is refused '
+        '(cli.dart --file seam, PR #229 defect 1 / E2E-14)', () {
+      // The CLI absolutizes --file against the cwd (lexicalAbsolutize)
+      // BEFORE the resolve, so a relative spelling like `./manifest.yaml`
+      // — under the cwd write grant — is seen next to the ABSOLUTE grants
+      // and refused exactly like the absolute spelling. This pins the
+      // absolutize-then-trust contract without the binary.
+      final abs = lexicalAbsolutize('./manifest.yaml', proj);
+      expect(abs, '$proj/manifest.yaml');
+      expect(
+        () => resolve(
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.file,
+            path: abs,
+            realPath: abs,
+          ),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
     test('a --file manifest outside every write grant is honored', () {
       final rt = resolve(
         manifestSource: ManifestSourceInfo(
@@ -180,6 +208,32 @@ spec:
         ),
       );
       expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+    });
+
+    test('N2: a --file whose OPENED realpath is under a write grant is refused '
+        'even when the as-typed spelling escapes it (realpath trust)', () {
+      // N2 verification pin: the as-typed spelling sits OUTSIDE every
+      // grant, but the opened realpath (open_once) lands under the cwd
+      // write grant — a symlinked folder / re-pointed link. The
+      // dual-spelling check refuses it on the realpath ALONE. Verified
+      // refused end-to-end (show/launch), so NO fix was needed — this pin
+      // keeps the realpath trust from regressing.
+      expect(
+        () => resolve(
+          manifestSource: ManifestSourceInfo(
+            kind: ManifestSourceKind.file,
+            path: '${tmp.path}/outside-spelling.yaml',
+            realPath: '$proj/real-target.yaml',
+          ),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
     });
 
     test('a user manifest under a write grant is refused when the dot-dir '
@@ -488,14 +542,20 @@ spec:
     });
   });
 
-  group('PR #229 defect 3: the trust check uses the FINAL agent folder', () {
-    // The widening (`widenToDotParent`) is what the kernel actually grants
-    // rw, so the trust verdict runs against the WIDENED manifest agent
-    // root — a profile inside its own widened grant is under a write grant
-    // and may not carry `pass:`. The agentRootEnv override NEVER decides
-    // trust: it only rides a trusted source's root.
-    HarnessSpec widenedSpec({String agentRootEnv = ''}) =>
-        HarnessSpec.fromYamlText('''
+  group(
+    'PR #229 defect 3 + N1: the trust check uses the FINAL agent folder',
+    () {
+      // The widening (`widenToDotParent`) is what the kernel actually grants
+      // rw, so the trust verdict runs against the WIDENED manifest agent
+      // root — a profile inside its own widened grant is under a write grant
+      // and may not carry `pass:`. N1 extends this to the agentRootEnv
+      // override: the override root is a write grant of this run whenever it
+      // would be honored, so it rides the trust check — the override can only
+      // TIGHTEN trust (a `--file` under it is untrusted), never DECIDE or
+      // RESCUE it, and never place the manifest under the run's rw grant while
+      // it keeps `pass:`.
+      HarnessSpec widenedSpec({String agentRootEnv = ''}) =>
+          HarnessSpec.fromYamlText('''
 apiVersion: cube-sandbox/v1
 kind: Harness
 metadata:
@@ -509,11 +569,34 @@ $agentRootEnv  env:
       API_KEY: ANTHROPIC_API_KEY
 ''', sourcePath: 'demo.yaml');
 
-    test('a --file inside the WIDENED agent root is under a write grant', () {
-      // agentRoot ~/.foo/agent + widening => the granted root is ~/.foo;
-      // the manifest lives at ~/.foo/m.yaml — inside its own grant.
-      expect(
-        () => resolveRuntime(
+      test('a --file inside the WIDENED agent root is under a write grant', () {
+        // agentRoot ~/.foo/agent + widening => the granted root is ~/.foo;
+        // the manifest lives at ~/.foo/m.yaml — inside its own grant.
+        expect(
+          () => resolveRuntime(
+            widenedSpec(),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: hostEnv,
+            manifestSource: ManifestSourceInfo(
+              kind: ManifestSourceKind.file,
+              path: '$home/.foo/m.yaml',
+              realPath: '$home/.foo/m.yaml',
+            ),
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('--file'), contains('under a write grant')),
+            ),
+          ),
+        );
+      });
+
+      test('a --file OUTSIDE the widened agent root is still honored', () {
+        final rt = resolveRuntime(
           widenedSpec(),
           services: const {},
           cwd: proj,
@@ -521,44 +604,72 @@ $agentRootEnv  env:
           env: hostEnv,
           manifestSource: ManifestSourceInfo(
             kind: ManifestSourceKind.file,
-            path: '$home/.foo/m.yaml',
-            realPath: '$home/.foo/m.yaml',
+            path: '${tmp.path}/outside-manifest.yaml',
+            realPath: '${tmp.path}/outside-manifest.yaml',
           ),
-        ),
-        throwsA(
-          isA<ConfigException>().having(
-            (e) => e.message,
-            'message',
-            allOf(contains('--file'), contains('under a write grant')),
+        );
+        expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+        // ~/.foo/agent widened one dot-parent level => ~/.foo.
+        expect(rt.agentRoot, '$home/.foo');
+      });
+
+      test('the agentRootEnv override never RESCUES an untrusted source', () {
+        // The override points elsewhere; the manifest still sits inside the
+        // widened manifest agent root — trust is decided from the manifest
+        // alone, so the pass: stays refused.
+        expect(
+          () => resolveRuntime(
+            widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
+            manifestSource: ManifestSourceInfo(
+              kind: ManifestSourceKind.file,
+              path: '$home/.foo/m.yaml',
+              realPath: '$home/.foo/m.yaml',
+            ),
           ),
-        ),
-      );
-    });
+          throwsA(isA<ConfigException>()),
+        );
+      });
 
-    test('a --file OUTSIDE the widened agent root is still honored', () {
-      final rt = resolveRuntime(
-        widenedSpec(),
-        services: const {},
-        cwd: proj,
-        home: home,
-        env: hostEnv,
-        manifestSource: ManifestSourceInfo(
-          kind: ManifestSourceKind.file,
-          path: '${tmp.path}/outside-manifest.yaml',
-          realPath: '${tmp.path}/outside-manifest.yaml',
-        ),
-      );
-      expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
-      // ~/.foo/agent widened one dot-parent level => ~/.foo.
-      expect(rt.agentRoot, '$home/.foo');
-    });
+      test('N1: a --file under the OVERRIDE target is refused (the override '
+          'cannot grant the file)', () {
+        // N1 regression: the manifest sits under the agentRootEnv override
+        // target — honoring the override would place it inside the run's OWN
+        // rw grant. The override root rides the trust check, so the pass: is
+        // refused (the override can only tighten trust, never grant the file
+        // while it keeps pass:).
+        expect(
+          () => resolveRuntime(
+            widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
+            manifestSource: ManifestSourceInfo(
+              kind: ManifestSourceKind.file,
+              path: '$home/alt-agent/m.yaml',
+              realPath: '$home/alt-agent/m.yaml',
+            ),
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('--file'), contains('under a write grant')),
+            ),
+          ),
+        );
+      });
 
-    test('the agentRootEnv override never RESCUES an untrusted source', () {
-      // The override points elsewhere; the manifest still sits inside the
-      // widened manifest agent root — trust is decided from the manifest
-      // alone, so the pass: stays refused.
-      expect(
-        () => resolveRuntime(
+      test('N1: the override is still HONORED when the file is outside its '
+          'target', () {
+        // The legitimate agentRootEnv use survives: the manifest is outside
+        // the override target, so it is trusted and the override rides the
+        // agent root (N1 tightens only the under-target case).
+        final rt = resolveRuntime(
           widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
           services: const {},
           cwd: proj,
@@ -566,33 +677,89 @@ $agentRootEnv  env:
           env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
           manifestSource: ManifestSourceInfo(
             kind: ManifestSourceKind.file,
-            path: '$home/.foo/m.yaml',
-            realPath: '$home/.foo/m.yaml',
+            path: '${tmp.path}/outside-manifest.yaml',
+            realPath: '${tmp.path}/outside-manifest.yaml',
           ),
+        );
+        expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
+        expect(rt.agentRoot, '$home/alt-agent');
+        expect(rt.agentRootEnvIgnored, isNull);
+      });
+    },
+  );
+
+  group('N4: write grants are normalized before the trust compare', () {
+    // A `--file` manifest under a write grant may not carry `pass:`. The grant
+    // root is lexically NORMALIZED and the compare is CASE-INSENSITIVE (APFS),
+    // so a grant typed `kw/`, `//kw`, `KW` or `x/../kw` still takes in a file
+    // under `kw` — the pass: is refused for every spelling (N4).
+    late String kw;
+    setUp(() {
+      kw = '${tmp.path}/kw';
+      Directory(kw).createSync(recursive: true);
+    });
+
+    /// env with TMPDIR pinned to a fixture subdir that does NOT cover kw, plus
+    /// CUBE_SANDBOX_EXTRA_WRITE = [grant] — the only grant that could cover kw.
+    Map<String, String> envWithWriteGrant(String grant) => {
+      ...hostEnv,
+      'TMPDIR': '${tmp.path}/tmpdir',
+      'CUBE_SANDBOX_EXTRA_WRITE': grant,
+    };
+
+    ManifestSourceInfo kwManifest() => ManifestSourceInfo(
+      kind: ManifestSourceKind.file,
+      path: '$kw/m.yaml',
+      realPath: '$kw/m.yaml',
+    );
+
+    test('a correct grant covering the file refuses the pass: (control)', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: envWithWriteGrant(kw),
+          manifestSource: kwManifest(),
         ),
         throwsA(isA<ConfigException>()),
       );
     });
 
-    test('the agentRootEnv override never DECIDES trust either', () {
-      // A file under the OVERRIDE target (but outside the widened manifest
-      // root) stays trusted: the override cannot extend the trust check —
-      // and being trusted, its override is honored for the agent root.
+    test('each malformed grant spelling refuses the pass: (N4)', () {
+      for (final spelling in [
+        '$kw/', // trailing slash
+        '${tmp.path}//kw', // doubled slash
+        '${tmp.path}/KW', // case variant (APFS-insensitive)
+        '${tmp.path}/x/../kw', // .. climb
+        '$kw/.', // trailing dot segment
+      ]) {
+        expect(
+          () => resolveRuntime(
+            specWithPass(),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: envWithWriteGrant(spelling),
+            manifestSource: kwManifest(),
+          ),
+          throwsA(isA<ConfigException>()),
+          reason: 'grant $spelling must take in $kw',
+        );
+      }
+    });
+
+    test('a grant NOT covering the file keeps the pass: honored (control)', () {
       final rt = resolveRuntime(
-        widenedSpec(agentRootEnv: '  agentRootEnv: MYAGENT_DIR\n'),
+        specWithPass(),
         services: const {},
         cwd: proj,
         home: home,
-        env: {...hostEnv, 'MYAGENT_DIR': '$home/alt-agent'},
-        manifestSource: ManifestSourceInfo(
-          kind: ManifestSourceKind.file,
-          path: '$home/alt-agent/m.yaml',
-          realPath: '$home/alt-agent/m.yaml',
-        ),
+        env: envWithWriteGrant('${tmp.path}/other'),
+        manifestSource: kwManifest(),
       );
       expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
-      expect(rt.agentRoot, '$home/alt-agent');
-      expect(rt.agentRootEnvIgnored, isNull);
     });
   });
 }

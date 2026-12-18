@@ -107,10 +107,11 @@ Invariants:
   inherited, never logged. `pass:` from the trusted USER DOT-DIR
   (`~/.cube-sandbox/**` env sets and user manifests, via the opened
   realpath) is honored even under a broad write grant — the SBPL dot-dir
-  denies (AC14) hold under every grant (kernel-pinned by the e2e suite),
-  and the same rules
-  deny READS, so `extraRead` or HOME grants never expose the dot-dir to
-  the confined child; PATH items under a write grant are refused, and a
+  denies (AC14) are path-based and ride last under broad grants
+  (kernel-pinned by the e2e suite), and the same rules
+  deny READS, so `extraRead` or HOME grants do not expose the dot-dir to
+  the confined child (hardlink-alias / ancestor-rename limits aside,
+  docs/config.md); PATH items under a write grant are refused, and a
   realpath escaping the dot-dir is refused.
 - **Operator workflow (#214):** the operator scrubs secret-shaped values
   OUT of the ambient/user environment themselves — the child env is never
@@ -254,7 +255,9 @@ without errors. Exhaustive verb inventory, tiered:
   TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
   nested cube-sandbox staging fails with EPERM too — the operator does
   such operations on the host, never inside the profile. The confined
-  child also cannot READ either dot-dir under any grant.
+  child also does not READ either dot-dir under the run's grants — the
+  denies are path-based; the hardlink-alias / ancestor-rename limits are
+  documented in docs/config.md.
 - **core — gh (with `--use-github`):** auth status · api · repo view ·
   issue/PR read+create · release view — token from `~/.config/gh`.
 - **core — the harnesses themselves:** `pi`, `omp`, `fa` each must

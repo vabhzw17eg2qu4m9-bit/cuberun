@@ -42,8 +42,9 @@ void main() {
     // so the OUTSIDE profile is under NO write grant (the defect-1 shape —
     // the ambient TMPDIR would cover the whole fixture tree and mask the
     // mutation). The dir need not exist: realpath falls back to the raw
-    // spelling.
-    'TMPDIR': '$tmp/tmpdir',
+    // spelling. `tmp` is a Directory — interpolate `.path` (a bare `$tmp`
+    // renders "Directory: '<path>'", a garbage TMPDIR that pins nothing).
+    'TMPDIR': '${tmp.path}/tmpdir',
   };
 
   h.RunOut run(List<String> args) =>
@@ -92,5 +93,49 @@ spec:
     ]);
     expect(launch.exit, 2);
     expect(launch.stderr, contains('under a write grant'));
+  });
+
+  test('N1: a --file under the agentRootEnv override target is refused '
+      '(the override cannot grant the file)', () {
+    // The manifest carries agentRootEnv + pass: and sits INSIDE the override
+    // target. Honoring the override would place it inside the run's OWN rw
+    // grant — the override root rides the trust check, so the pass: is
+    // refused (exit 2). This is the CLI-wiring pin for the N1 fix.
+    final dir = '${tmp.path}/ar-dir';
+    Directory(dir).createSync(recursive: true);
+    File('$dir/af.yaml').writeAsStringSync('''
+apiVersion: cube-sandbox/v1
+kind: Harness
+metadata:
+  name: af
+spec:
+  command: /bin/sh
+  agentRoot: ~/.demo
+  agentRootEnv: AR_DIR
+  env:
+    pass:
+      PROOF_SECRET: PROOF_HOST
+''');
+
+    final refused = h.launchCubeSandbox(
+      ['show', '--file', '$dir/af.yaml', 'af'],
+      cwd: proj,
+      env: {...launcherEnv(), 'AR_DIR': dir},
+    );
+    expect(refused.exit, 2, reason: 'the file is under the override target');
+    expect(refused.stderr, contains('under a write grant'));
+
+    // Control: the override points ELSEWHERE, so the file stays outside its
+    // target — the source is trusted and the override is honored (exit 0,
+    // pass: listed). The N1 fix tightens ONLY the under-target case.
+    final altroot = '${tmp.path}/alt-root';
+    Directory(altroot).createSync(recursive: true);
+    final honored = h.launchCubeSandbox(
+      ['show', '--file', '$dir/af.yaml', 'af'],
+      cwd: proj,
+      env: {...launcherEnv(), 'AR_DIR': altroot},
+    );
+    expect(honored.exit, 0, reason: honored.stderr);
+    expect(honored.stdout, contains('PROOF_SECRET'));
   });
 }

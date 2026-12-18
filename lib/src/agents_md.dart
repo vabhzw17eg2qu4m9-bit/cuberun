@@ -233,9 +233,9 @@ A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`. The user
 dot-dir is trusted for `pass:` (issue #214 invariant 7): a bare set or a
 `user` manifest whose OPENED realpath lies inside `~/.cube-sandbox` is
 honored EVEN under a broad write grant — the AC14 SBPL dot-dir
-write-denies hold under every grant (kernel-pinned), so the dot-dir is
-NOT grant-checked like PATH items; a realpath escaping the dot-dir is
-exit 2. A path item must lie OUTSIDE every write grant to carry `pass:`
+write-denies are path-based and ride last under broad grants
+(kernel-pinned), so the dot-dir is NOT grant-checked like PATH items;
+a realpath escaping the dot-dir is exit 2. A path item must lie OUTSIDE every write grant to carry `pass:`
 (a `pass:` under a write grant is exit 2; `inject:` stays allowed). A
 project profile may NOT carry `pass:` — its keys arrive ONLY via
 `--use-env`. The same trust verdict governs `agentRootEnv` (issue #214
@@ -296,10 +296,12 @@ confined child can read project files (the trust refusal stops
 - `<project>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
   read-denied under confinement (issue #214 AC14): the deny rules ride
   last (last-match-wins), on the as-typed path AND its realpath, in both
-  macOS spellings — the carve-out holds even under a broad `~` write
-  grant, under `extraRead` or HOME read grants (the confined child cannot
-  read the env dot-dir; env files are read host-side before
-  staging), and a symlink dot-dir swap is denied too. A confined git
+  macOS spellings — the path-based carve-out holds under a broad `~`
+  write grant, `extraRead` and HOME read grants (the confined child does
+  not read the env dot-dir; env files are read host-side before
+  staging), and a symlink dot-dir swap is denied too. The denies are
+  PATH-based: a hardlink alias or an ancestor rename can route around
+  them (a documented limit). A confined git
   operation that changes TRACKED files under the project dot-dir, or
   nested cube-sandbox staging, fails with EPERM by design (issue #214
   EC12) — the operator does such operations on the host, never inside

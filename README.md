@@ -46,10 +46,13 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
   last-match-wins) on both the as-typed path and its realpath, in both
   macOS spellings — the carve-out holds even under a broad parent grant
   (`extraWrite: ~`), a same-length grant or a deeper grant
-  (`~/.cube-sandbox/env`), and a symlink swap is denied too. No
-  `extraRead`, HOME read grant or rw grant can expose the dot-dir to the
-  confined child — the env files are read host-side before staging, so
-  the child needs no dot-dir reads. The launcher stages the cache on the
+  (`~/.cube-sandbox/env`), and a symlink swap is denied too. These are
+  PATH-based denies: under the path model no `extraRead`, HOME read grant
+  or rw grant exposes the dot-dir (the env files are read host-side
+  before staging, so the child needs no dot-dir reads) — but a hardlink
+  alias or an ancestor rename can route around a path-based deny; that is
+  a documented limit, not a closed channel (docs/config.md, "Dot-dir
+  carve-out limits"). The launcher stages the cache on the
   HOST, outside the boundary.
 - **Reads of user data denied** — curated deny roots (`/Users`,
   `/private/var`, `/Volumes`, `/Network`, `/home`, `/net`, BOTH macOS
@@ -243,8 +246,8 @@ stays out of every profile by construction), so a confined
 
 **Known limit (issue #214 AC14/EC12)**: a confined git operation that
 changes TRACKED files under `<proj>/.cube-sandbox/` (e.g. a checkout
-rewriting a tracked dot-dir file) fails with EPERM — the dot-dir deny
-wins over every grant — and nested cube-sandbox staging (a launcher run
+rewriting a tracked dot-dir file) fails with EPERM — the path-based
+dot-dir deny wins over the run's grants — and nested cube-sandbox staging (a launcher run
 from inside a confined sandbox) fails with EPERM as well. The operator
 does such operations on the host, never inside the profile.
 
@@ -316,10 +319,10 @@ comma-separated set names or `.yaml` paths). Trust (issue #214
 invariant 7): the USER DOT-DIR is trusted for `pass:` — a bare set name
 (and any `user` manifest) is honored when its OPENED realpath lies
 inside `~/.cube-sandbox`, EVEN under a broad write grant, because the
-AC14 SBPL dot-dir denies hold under every grant (kernel-pinned by the
-e2e suite) — and the same rules deny READS, so the confined child cannot
-read the env files either (no `extraRead` or HOME grant exposes the
-dot-dir);
+AC14 SBPL dot-dir denies are path-based and ride last under broad grants
+(kernel-pinned by the e2e suite) — and the same rules deny READS, so
+`extraRead` and HOME grants do not expose the env files to the confined
+child (hardlink-alias / ancestor-rename limits aside, docs/config.md);
 the dot-dir is NOT grant-checked like PATH items, and a realpath that
 escapes the dot-dir (a symlink out) is still refused (exit 2). A path
 item may carry `pass:` only OUTSIDE every write grant, and a project

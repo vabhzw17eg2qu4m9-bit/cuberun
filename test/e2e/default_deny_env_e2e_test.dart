@@ -141,18 +141,6 @@ $extraWriteBlock$extra$env''';
     return out;
   }
 
-  /// Secret-shaped names in the launcher environ (the AC15 heuristic).
-  bool secretShapedDropped() => launcherEnv().keys.any(
-    (k) =>
-        k.contains('KEY') ||
-        k.contains('TOKEN') ||
-        k.contains('SECRET') ||
-        k.contains('PASSWORD') ||
-        k.contains('CREDENTIAL') ||
-        k.endsWith('_PAT') ||
-        k == 'SSH_AUTH_SOCK',
-  );
-
   /// script(1) needs openpty AND a working command — same guard as the
   /// tty suite (loud, never silent).
   String? ptyDeniedReason() {
@@ -1448,21 +1436,12 @@ with open(sys.argv[2], 'w') as f:
       },
     );
 
-    kernelTest(
-      'E2E-15/AC15: no warning when nothing secret-shaped is dropped',
-      () {
-        if (!secretShapedDropped()) {
-          final r = run(['launch', '--wait', 'demo', '--', 'env']);
-          expect(r.exit, 0, reason: r.stderr);
-          expect(r.stderr, isNot(contains('not passed to the sandbox')));
-        } else {
-          print(
-            'E2E-15 negative arm skipped: the launcher environ carries '
-            'secret-shaped names that cannot be unset from a test',
-          );
-        }
-      },
-    );
+    // E2E-15/AC15 negative arm ("no warning when NOTHING secret-shaped is
+    // dropped") is UNRUNNABLE in e2e: the fixture launcher environ necessarily
+    // carries secret-shaped names (ANTHROPIC_API_KEY, GITHUB_TOKEN, ...), so
+    // something is always dropped. The positive arm is pinned by B1 above and
+    // the negative arm by test/unit/migration_warning_test.dart — the dead
+    // e2e arm was removed rather than left as a permanent print/skip.
 
     kernelTest(
       'EC13: inject TZ REPLACES the host TZ (one entry, inject wins)',

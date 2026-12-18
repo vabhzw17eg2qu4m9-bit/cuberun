@@ -496,8 +496,16 @@ HarnessRuntime _resolve(
   // --- trust boundary (issue #214 invariant 7). The write grants are known
   //     only here; the manifest's source kind + opened realpath decide
   //     whether `pass:`/`agentRootEnv` may be honored.
+  // N1: the agentRootEnv override root IS a write grant of this run whenever
+  //     the override would be honored (a trusted source). It rides the trust
+  //     grant set so the override cannot place a `--file` manifest under the
+  //     run's OWN rw grant while it still carries `pass:` — the override can
+  //     only TIGHTEN trust (a file under it is untrusted), never rescue nor
+  //     decide it (the verdict still comes from the manifest kind/realpath).
+  final candidateOverrideRoot = _candidateAgentRootEnvOverride(spec, home, env);
   final trustWrite = _mergeDistinct([
     [cwd, trustAgentRoot, tmp],
+    if (candidateOverrideRoot != null) [candidateOverrideRoot],
     manifestWrite,
     grants.write,
     folderWrite,
@@ -753,23 +761,42 @@ bool _isUnderWriteGrant(
 }
 
 /// One spelling of [path] against both grant lists: equal to or under a
-/// subpath grant, or string-prefix-matching a prefix grant.
+/// subpath grant, or string-prefix-matching a prefix grant. N4: each grant
+/// root is lexically NORMALIZED first ([normalizeLexicalPath] — a grant typed
+/// `kw/`, `//kw` or `x/../kw` must still take in `kw`), and the compare is
+/// CASE-INSENSITIVE (APFS is case-insensitive — a grant typed `KW` must still
+/// take in a file under `kw`). Normalization/case-folding only ever WIDENS
+/// what a grant covers, so the verdict stays fail-closed (more `pass:`
+/// refusals, never fewer); the dot-dir trust check keeps its case-sensitive
+/// compare (both sides are canonical realpaths there).
 bool _matchesAnyWriteGrant(
   String spelling,
   List<String> writeGrants,
   List<String> writePrefixes,
 ) {
+  final s = spelling.toLowerCase();
   return writeGrants.any(
-        (g) => bothSpellingsOf(g).any((gs) => _isUnderSubpath(spelling, gs)),
+        (g) => bothSpellingsOf(
+          normalizeLexicalPath(g),
+        ).any((gs) => _ciIsUnderSubpath(s, gs)),
       ) ||
       writePrefixes.any(
-        (g) => bothSpellingsOf(g).any((gs) => spelling.startsWith(gs)),
+        (g) => bothSpellingsOf(
+          normalizeLexicalPath(g),
+        ).any((gs) => s.startsWith(gs.toLowerCase())),
       );
 }
 
 /// Equal to the grant or under it as a subpath (`$grant/...`).
 bool _isUnderSubpath(String spelling, String grant) {
   return spelling == grant || spelling.startsWith('$grant/');
+}
+
+/// Case-insensitive subpath match (APFS-consistent): the lowercased
+/// [lowerSpelling] is at or under the lowercased [grant].
+bool _ciIsUnderSubpath(String lowerSpelling, String grant) {
+  final g = grant.toLowerCase();
+  return lowerSpelling == g || lowerSpelling.startsWith('$g/');
 }
 
 /// The folded EnvPolicy + visibility for the part-2 listing. Source chain
@@ -1090,6 +1117,34 @@ _resolveEnvKnobs(Map<String?, String?> env, {required String home}) {
     );
   }
   return (read: envRead, write: envWrite, warnings: warnings);
+}
+
+/// The agentRootEnv override root as this run WOULD grant it when the
+/// override is honored — computed exactly like [_resolveAgentRootPath]'s
+/// honored branch (expand + sanitize + widen), INDEPENDENT of the trust
+/// verdict. N1: riding it in the trust grant set means the override cannot
+/// move a `--file` manifest under the run's rw grant while it keeps `pass:`;
+/// it can only tighten trust, never rescue. An invalid override value yields
+/// null here (the honored path still throws a loud exit 2 at resolve), so a
+/// trusted source's malformed override is never silently skipped.
+String? _candidateAgentRootEnvOverride(
+  HarnessSpec spec,
+  String home,
+  Map<String?, String?> env,
+) {
+  final envName = spec.agentRootEnv;
+  if (envName == null) return null;
+  final v = env[envName];
+  if (v == null || v.trim().isEmpty) return null;
+  try {
+    final expanded = sanitizeManifestPath(
+      expandTilde(v.trim(), home),
+      'env($envName)',
+    );
+    return spec.widenToDotParent ? widenToDotParent(expanded) : expanded;
+  } on ConfigException {
+    return null;
+  }
 }
 
 /// Agent root: manifest value (or `agentRootEnv` override when honored —

@@ -142,6 +142,40 @@ $envBlock''', sourcePath: 'demo.yaml');
     );
   });
 
+  group('issue #214 invariant 5: env set pass > manifest pass', () {
+    test('an env set pass outranks a manifest pass on the same sandbox name '
+        '(the env sets fold BEFORE the manifest)', () {
+      // MUTATION PIN: the pass fold inputs are [env sets..., manifest]. If a
+      // regression put the manifest BEFORE the env sets, the manifest mapping
+      // would win and this expectation fails.
+      final rt = resolve(
+        spec: specWith('''
+  env:
+    pass:
+      SHARED: HOST_MANIFEST
+'''),
+        envSets: [
+          set('aaa', pass: {'SHARED': 'HOST_SET'}),
+        ],
+        env: {
+          ...hostEnv,
+          'HOST_MANIFEST': 'fixture-manifest-value',
+          'HOST_SET': 'fixture-set-value',
+        },
+      );
+      expect(
+        rt.envPolicy.pass['SHARED'],
+        'HOST_SET',
+        reason: 'the env sets fold BEFORE the manifest — their mapping wins',
+      );
+      expect(
+        rt.envVisibility.passSources['SHARED'],
+        'aaa.yaml',
+        reason: 'attribution names the winning env set',
+      );
+    });
+  });
+
   group('issue #214 invariant 5: services.yaml > manifest (inject)', () {
     test('a services.yaml entry beats the manifest inject', () {
       final doc = parseServiceProfiles(

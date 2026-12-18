@@ -56,9 +56,11 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    user asked for; report exactly what you widened.
 6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
    `~/.cube-sandbox` are write- AND read-denied unconditionally under
-   confinement (issue #214 AC14 — last-match-wins denies, even under a
-   broad `~` write grant, and no `extraRead` or HOME read grant exposes
-   the env dot-dir to the confined child). A confined git operation that
+   confinement (issue #214 AC14 — last-match-wins path-based denies, even
+   under a broad `~` write grant; `extraRead` or a HOME read grant does
+   not expose the env dot-dir, though a hardlink alias or ancestor rename
+   can route around a path-based deny — a documented limit). A confined
+   git operation that
    changes TRACKED files under `<proj>/.cube-sandbox/`, or nested
    cube-sandbox staging, fails with EPERM by design — do such operations
    on the host, never inside the profile.
@@ -161,8 +163,9 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    grant, while a set or `user` manifest inside the trusted
    `~/.cube-sandbox` dot-dir is honored even under a broad write grant
    (issue #214 invariant 7: the AC14 SBPL dot-dir denies — write- AND
-   read-denies — hold under every grant (kernel-pinned) and keep the env
-   dot-dir unreadable to the confined child; a realpath escaping the
+   read-denies — are path-based and ride last under broad grants
+   (kernel-pinned), so `extraRead`/HOME grants do not expose the env
+   dot-dir; a realpath escaping the
    dot-dir is refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
    is auto-passed ONLY from a trusted source (user dot-dir file, inline
    manifest) — a project profile's `agentRootEnv` is ignored with a

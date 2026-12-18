@@ -29,7 +29,7 @@ import 'dart:convert' as convert;
 import 'package:crypto/crypto.dart';
 
 import 'exceptions.dart';
-import 'paths.dart' show renderValue;
+import 'paths.dart' show containsForbiddenPathChar, renderValue;
 import 'runtime.dart';
 import 'service_grants.dart';
 
@@ -101,22 +101,22 @@ String _emit(_Rule r, String op) {
   return '(${r.verb.name} ${r.metadata ? 'file-read-metadata' : op} $filter)';
 }
 
-/// Every rule path rides inside a quoted SBPL literal: a `"` or a newline
-/// would CLOSE the literal early and inject arbitrary rules into the
-/// profile text. Manifest paths are sanitized at parse time (E4), but the
-/// dot-dir REALPATHS come from the filesystem: a folder named
+/// Every rule path rides inside a quoted SBPL literal: a `"` or a backslash
+/// would CLOSE or ESCAPE the literal and inject arbitrary rules into the
+/// profile text (a backslash escapes the closing quote — SBPL string parsing
+/// breaks: `(subpath "/a\")` is "Error reading string", exit 65 — N3). Manifest
+/// paths are sanitized at parse time (E4), but the dot-dir REALPATHS come
+/// from the filesystem: a folder named
 /// `x"))(allow file-write*)(deny file-write* (subpath "/q` under a
 /// symlinked `.cube-sandbox` would otherwise ride verbatim and hand the
-/// child a bare write-allow (PR #229 defect 4). Same forbidden-character
-/// policy as [sanitizeManifestPath]; fail closed — refuse to emit.
+/// child a bare write-allow (PR #229 defect 4). ONE forbidden-character
+/// policy as [containsForbiddenPathChar] (paths.dart) — quote, backslash and
+/// every control character; fail closed — refuse to emit.
 void _requireEmitSafePath(String path) {
-  if (path.contains('"') ||
-      path.contains('\n') ||
-      path.contains('\r') ||
-      path.contains('\x00')) {
+  if (containsForbiddenPathChar(path)) {
     throw ConfigException(
       'sbpl: refusing to emit — a profile path contains a forbidden '
-      'character (quote/newline/NUL): ${renderValue(path)}',
+      'character (quote/backslash/control): ${renderValue(path)}',
     );
   }
 }

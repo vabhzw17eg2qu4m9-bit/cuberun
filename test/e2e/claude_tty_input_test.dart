@@ -463,11 +463,6 @@ exit 0
         '${tmp.path}/tui.log',
         'confined',
       );
-      String confinedReason() =>
-          'expect protocol failed (exit ${confined.exitCode}): '
-          '${confined.stderr}\ndriver output (incl. stall diagnostics):\n'
-          '${confined.stdout}\ntranscript tail:\n'
-          '${cleanTail(confinedLog)}';
 
       // Exit 0 already requires the contiguous marker drawn in the pty
       // stream; require it in the transcript independently as well (escape
@@ -525,11 +520,15 @@ exit 0
           // fail() below would turn the loud skip into a red failure.
           return;
         }
-        // Control rendered => sandbox-attributable: stay red.
+        // Control rendered => sandbox-attributable: stay red. The reason is
+        // `confinedWhy` (accurate for BOTH failure kinds — exit-code OR the
+        // transcript-marker case); the diagnostic dump rides below.
         fail(
           'confined leg failed: $confinedWhy — attribution control (same '
           'binary, UNCONFINED, same driver) PASSED, so the failure is '
-          'sandbox-attributable (issue #139).\n$confinedReason()',
+          'sandbox-attributable (issue #139).\n'
+          'driver output (incl. stall diagnostics):\n${confined.stderr}\n'
+          '${confined.stdout}\ntranscript tail:\n${cleanTail(confinedLog)}',
         );
       }
 
