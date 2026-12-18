@@ -44,11 +44,16 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
   `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
   read-DENIED by path: the deny rules ride LAST (Seatbelt is
   last-match-wins) on both the as-typed path and its realpath, in both
-  macOS spellings — the carve-out holds even under a broad parent grant
-  (`extraWrite: ~`), a same-length grant or a deeper grant
-  (`~/.cube-sandbox/env`), and a symlink swap is denied too. These are
-  PATH-based denies: under the path model no `extraRead`, HOME read grant
-  or rw grant exposes the dot-dir (the env files are read host-side
+  macOS spellings — the carve-out holds for any dot-dir path NOT covered
+  by a declared grant. **Owner ruling: a declared grant (manifest,
+  `--use-*` service, folder group, env knob) that covers a dot-dir path
+  (equals it or is its ancestor) SUPPRESSES that path's denies — what the
+  permissions say is what holds, no exceptions.** A deeper-only grant
+  (`~/.cube-sandbox/env`) does not cover the parent — the parent deny
+  stays, and a symlink swap is denied too. These are
+  PATH-based denies: under the path model an uncovered dot-dir is not
+  exposed by any `extraRead`, HOME read grant or rw grant (the env files
+  are read host-side
   before staging, so the child needs no dot-dir reads) — but a hardlink
   alias or an ancestor rename can route around a path-based deny; that is
   a documented limit, not a closed channel (docs/config.md, "Dot-dir
@@ -385,8 +390,10 @@ OWN environment is default-deny on every shape.
   this; for an untrusted harness still launch without `--wait`.
 - **`inject:` values are plain text on disk** — an `inject:` literal
   lives as text in the env file or manifest. The dot-dir carve-out keeps
-  the CONFINED child away from the user dot-dir, but anything that can
-  read that file on the HOST reads the literal too.
+  the CONFINED child away from the user dot-dir UNLESS a declared grant
+  covers the dot-dir (owner ruling: covered path denies are suppressed),
+  but anything that can read that file on the HOST reads the literal
+  too.
 - **Secrets must NOT be in a project profile** — a project profile is
   untrusted (no `pass:`, no `agentRootEnv`) and the project dir is rw:
   the confined child can read project files, and the trust refusal stops

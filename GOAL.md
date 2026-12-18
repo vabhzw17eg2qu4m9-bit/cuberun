@@ -251,8 +251,11 @@ without errors. Exhaustive verb inventory, tiered:
   `/private/etc/ssl` spelling) stay readable by design (E1).
   Known limit (issue #214, EC12/AC14): the profile write- AND read-denies
   `<proj>/.cube-sandbox` and `~/.cube-sandbox` by path (dot-dir
-  carve-out, last-match-wins), so a confined git operation that changes
-  TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
+  carve-out, last-match-wins) UNLESS a declared grant covers the path
+  (owner ruling: covering grants suppress the denies), so a confined git
+  operation that changes
+  TRACKED files under an uncovered `<proj>/.cube-sandbox/` fails with
+  EPERM, and
   nested cube-sandbox staging fails with EPERM too — the operator does
   such operations on the host, never inside the profile. The confined
   child also does not READ either dot-dir under the run's grants — the
