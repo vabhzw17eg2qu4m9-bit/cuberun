@@ -213,7 +213,7 @@ void main() {
       // variables EXPLICITLY via an inject-only env file (path item under
       // the tmp write grant — B10), never the ambient merge.
       final e11EnvFile = h.writeEnvSetFile(
-        '$tmpRoot/e11env.yaml',
+        '${tmpRoot.path}/e11env.yaml',
         inject: e11Env,
       );
       const credOff = ['-c', 'credential.helper='];

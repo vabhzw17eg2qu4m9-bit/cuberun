@@ -535,6 +535,18 @@ HarnessRuntime _resolve(
       ? spec.agentRootEnv
       : null;
 
+  // E10 covers the FINAL agent root too: an agentRootEnv override on a
+  // TRUSTED source may not point INTO an ungrantable home root (~/.ssh) —
+  // the manifest-stage check above only sees the manifest agentRoot.
+  final agentRootViolations = ungrantableViolations([agentRoot], home);
+  if (agentRootViolations.isNotEmpty) {
+    throw ConfigException(
+      'agentRoot resolves into ungrantable path(s): '
+      '${agentRootViolations.join(', ')} — ~/.ssh, ~/.gnupg and '
+      '~/Library/Keychains are never grantable (E10)',
+    );
+  }
+
   // --- fold the default-deny EnvPolicy (issue #214).
   final fold = _foldEnvPolicy(
     spec: spec,
@@ -774,28 +786,42 @@ bool _matchesAnyWriteGrant(
   List<String> writeGrants,
   List<String> writePrefixes,
 ) {
-  final s = spelling.toLowerCase();
+  final s = _stripDataVolume(spelling).toLowerCase();
   return writeGrants.any(
         (g) => bothSpellingsOf(
-          normalizeLexicalPath(g),
+          _stripDataVolume(normalizeLexicalPath(g)),
         ).any((gs) => _ciIsUnderSubpath(s, gs)),
       ) ||
       writePrefixes.any(
         (g) => bothSpellingsOf(
-          normalizeLexicalPath(g),
-        ).any((gs) => s.startsWith(gs.toLowerCase())),
+          _stripDataVolume(normalizeLexicalPath(g)),
+        ).any((gs) => s.startsWith(_stripDataVolume(gs).toLowerCase())),
       );
 }
 
-/// Equal to the grant or under it as a subpath (`$grant/...`).
+/// macOS firmlink alias: `/System/Volumes/Data/X` IS `/X`. Stripping the
+/// alias from BOTH sides of the trust compare only WIDENS what a grant
+/// covers (fail-closed: more `pass:` refusals, never fewer).
+String _stripDataVolume(String p) {
+  const alias = '/System/Volumes/Data';
+  if (p == alias) return '/';
+  if (p.startsWith('$alias/')) return p.substring(alias.length);
+  return p;
+}
+
+/// Equal to the grant or under it as a subpath (`$grant/...`). A grant on
+/// `/` covers EVERY path (the root grant is real, not a spelling quirk).
 bool _isUnderSubpath(String spelling, String grant) {
+  if (grant == '/') return true;
   return spelling == grant || spelling.startsWith('$grant/');
 }
 
 /// Case-insensitive subpath match (APFS-consistent): the lowercased
-/// [lowerSpelling] is at or under the lowercased [grant].
+/// [lowerSpelling] is at or under the lowercased [grant]. A grant on `/`
+/// covers every path.
 bool _ciIsUnderSubpath(String lowerSpelling, String grant) {
   final g = grant.toLowerCase();
+  if (g == '/') return true;
   return lowerSpelling == g || lowerSpelling.startsWith('$g/');
 }
 

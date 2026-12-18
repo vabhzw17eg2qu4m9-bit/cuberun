@@ -47,7 +47,7 @@ Sources: project profile, user profile, preset, `--file`, `--use-env <name>`, `-
 | B7 | Swap order of two `--use-env` items | Same trust result |
 | B8 | Piped stdin with `pass:` | Refused |
 | B9 | Grant source includes services, folder groups | Refused for each |
-| B10 | `--file`/`--use-env <path>` under write grant | Grants, command, inject refused, not only `pass:` |
+| B10 | `--file`/`--use-env <path>` under write grant | `pass:` refused (exit 2); inject/grants/command still honored |
 | B11 | Env file/user profile not owned by current user, or writable by group/others | Refused |
 | B12 | `~/.cube-sandbox` not owned by current user, or writable by others | Refused |
 
@@ -191,7 +191,7 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | L1 | Project profile with `extraWrite: ~`, `agentRoot: ~`, `widenToDotParent`, or grant to secret folder | Refused |
 | L2 | Project profile same name as preset/user profile | Loud warning; banner shows source and command |
 | L3 | Project profile changes command | Banner shows command |
-| L4 | `--file`/`--use-env <path>` file under write grant | Grants, command, inject refused, not only `pass:` |
+| L4 | `--file`/`--use-env <path>` file under write grant | `pass:` refused (exit 2); inject/grants/command still honored |
 | L5 | Profile name `../x`, absolute, leading `-` | Refused |
 | L6 | File stem from `--file` | Validated as name |
 | L7 | `inject:` in project profile | Names only from allowed set, or refused |

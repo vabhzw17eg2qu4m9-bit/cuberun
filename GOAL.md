@@ -250,7 +250,7 @@ without errors. Exhaustive verb inventory, tiered:
   no carve-out at Layer 0 — system dirs (incl. `/etc/ssl` and its
   `/private/etc/ssl` spelling) stay readable by design (E1).
   Known limit (issue #214, EC12/AC14): the profile write- AND read-denies
-  `<proj>/.cube-sandbox` and `~/.cube-sandbox` unconditionally (dot-dir
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` by path (dot-dir
   carve-out, last-match-wins), so a confined git operation that changes
   TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
   nested cube-sandbox staging fails with EPERM too — the operator does

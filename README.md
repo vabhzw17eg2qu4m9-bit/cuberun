@@ -42,7 +42,7 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
   and folder groups (`--folders`) write grants, `/dev/null`, `/dev/fd`.
 - **Dot-dir carve-out (issue #214 AC14)** — the project dir is rw, but
   `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
-  read-DENIED unconditionally: the deny rules ride LAST (Seatbelt is
+  read-DENIED by path: the deny rules ride LAST (Seatbelt is
   last-match-wins) on both the as-typed path and its realpath, in both
   macOS spellings — the carve-out holds even under a broad parent grant
   (`extraWrite: ~`), a same-length grant or a deeper grant

@@ -55,7 +55,7 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
 5. **Grants come from the user's request.** Add only the folders the
    user asked for; report exactly what you widened.
 6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
-   `~/.cube-sandbox` are write- AND read-denied unconditionally under
+   `~/.cube-sandbox` are write- AND read-denied by path under
    confinement (issue #214 AC14 — last-match-wins path-based denies, even
    under a broad `~` write grant; `extraRead` or a HOME read grant does
    not expose the env dot-dir, though a hardlink alias or ancestor rename

@@ -762,4 +762,178 @@ $agentRootEnv  env:
       expect(rt.envPolicy.pass, {'API_KEY': 'ANTHROPIC_API_KEY'});
     });
   });
+
+  group('PR #229 review: every trustWrite source is mutation-pinned', () {
+    // Each source merged into the trust grant set must SINGLE-HANDEDLY
+    // refuse a `--file` `pass:` under it — removing any one source from the
+    // set turns its pin red (the reviewer's uncaught-mutation finding).
+    HarnessSpec specWith(String specLines) => HarnessSpec.fromYamlText('''
+apiVersion: cube-sandbox/v1
+kind: Harness
+metadata:
+  name: demo
+spec:
+  command: /usr/bin/true
+  agentRoot: ~/.demo
+$specLines
+  env:
+    pass:
+      API_KEY: ANTHROPIC_API_KEY
+''', sourcePath: 'demo.yaml');
+
+    ManifestSourceInfo fileAt(String path) => ManifestSourceInfo(
+      kind: ManifestSourceKind.file,
+      path: path,
+      realPath: path,
+    );
+
+    test('TMPDIR (tmp) source alone refuses a --file pass: under it', () {
+      // The manifest sits OUTSIDE the cwd grant (proj) but INSIDE the tmp
+      // grant — only the tmp source can refuse it.
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {...hostEnv, 'TMPDIR': tmp.path},
+          manifestSource: fileAt('${tmp.path}/m.yaml'),
+        ),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--file'), contains('under a write grant')),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'manifest extraWrite source alone refuses a --file pass: under it',
+      () {
+        expect(
+          () => resolveRuntime(
+            specWith('  extraWrite:\n    - ${tmp.path}/wg\n'),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: hostEnv,
+            manifestSource: fileAt('${tmp.path}/wg/m.yaml'),
+          ),
+          throwsA(isA<ConfigException>()),
+        );
+      },
+    );
+
+    test(
+      'service write grants (uv) alone refuse a --file pass: under them',
+      () {
+        expect(
+          () => resolveRuntime(
+            specWithPass(),
+            services: const {'uv'},
+            cwd: proj,
+            home: home,
+            env: hostEnv,
+            manifestSource: fileAt('$home/.cache/uv/m.yaml'),
+          ),
+          throwsA(isA<ConfigException>()),
+        );
+      },
+    );
+
+    test(
+      'folder-group write grants alone refuse a --file pass: under them',
+      () {
+        expect(
+          () => resolveRuntime(
+            specWithPass(),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: hostEnv,
+            folderWrite: ['${tmp.path}/fg'],
+            manifestSource: fileAt('${tmp.path}/fg/m.yaml'),
+          ),
+          throwsA(isA<ConfigException>()),
+        );
+      },
+    );
+
+    test('extraWritePrefix source alone refuses a --file pass: under it', () {
+      expect(
+        () => resolveRuntime(
+          specWith('  extraWritePrefix:\n    - ${tmp.path}/pf/\n'),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: hostEnv,
+          manifestSource: fileAt('${tmp.path}/pf/x/m.yaml'),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a grant on / covers EVERY path (root grant is real)', () {
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {...hostEnv, 'CUBE_SANDBOX_EXTRA_WRITE': '/'},
+          manifestSource: fileAt('${tmp.path}/anywhere/m.yaml'),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('the /System/Volumes/Data alias is stripped before the compare', () {
+      // The grant is typed under systemTemp; the manifest path is spelled
+      // through the firmlink alias — the alias must not flip the verdict.
+      expect(
+        () => resolveRuntime(
+          specWithPass(),
+          services: const {},
+          cwd: proj,
+          home: home,
+          env: {
+            ...hostEnv,
+            'TMPDIR': '${tmp.path}/tmpdir',
+            'CUBE_SANDBOX_EXTRA_WRITE': '${tmp.path}/kw',
+          },
+          manifestSource: fileAt('/System/Volumes/Data${tmp.path}/kw/m.yaml'),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test(
+      'an agentRootEnv override into ~/.ssh is refused (E10, final root)',
+      () {
+        // The manifest-stage E10 check sees only the manifest agentRoot; the
+        // OVERRIDE root must be checked too once it is honored.
+        expect(
+          () => resolveRuntime(
+            specWith('  agentRootEnv: AR_DIR\n'),
+            services: const {},
+            cwd: proj,
+            home: home,
+            env: {...hostEnv, 'AR_DIR': '~/.ssh'},
+            manifestSource: ManifestSourceInfo(
+              kind: ManifestSourceKind.inlineYaml,
+            ),
+          ),
+          throwsA(
+            isA<ConfigException>().having(
+              (e) => e.message,
+              'message',
+              contains('ungrantable'),
+            ),
+          ),
+        );
+      },
+    );
+  });
 }
