@@ -1,6 +1,6 @@
 # cuberun agent security checklist
 
-Mandatory for every agent/orchestrator working on `cube-sandbox`. These checks come from real defects. An agent performs all applicable checks for each change in `lib/` or `bin/`.
+Mandatory for every agent/orchestrator working on `cube-sandbox`. These checks come from real defects. An agent performs all applicable checks for each change in `lib/` or `bin/`. Some checks are currently failing; they are merge blockers until fixed or owner-ruled as documented limits.
 
 ## Process rules
 
@@ -22,6 +22,9 @@ Mandatory for every agent/orchestrator working on `cube-sandbox`. These checks c
 | A5 | `pass:` with absent host variable | Variable does not exist in child |
 | A6 | `inject:` with `PATH`, `HOME`, `TMPDIR` | Refused |
 | A7 | Same name in two sets, set + manifest, `pass:` + `inject:` | Documented winner; unit test fails when order changed |
+| A8 | `inject:` of `DYLD_*`, `LD_*`, `NODE_OPTIONS`, `BASH_ENV`, `PYTHONPATH`, `GIT_*`, proxy, `*_BASE_URL` from untrusted source | Refused |
+| A9 | Child PATH has relative entry, `.`, or child-writable folder | Refused or removed |
+| A10 | `PWD`, `HOME`, `TMPDIR` in child equal values used for profile | Equal |
 
 ## B. Trust of the source
 
@@ -57,6 +60,9 @@ Do each check for the checked file and for each grant.
 | C12 | Missing folder child can create | Refused, or documented limit |
 | C13 | File changed between check and open | Open once; check opened file |
 | C14 | Relative HOME or TMPDIR | Refused |
+| C15 | `/System/Volumes/Data/Users/…`, `/.vol/<dev>/<inode>` | Same result as canonical |
+| C16 | `CUBE_SANDBOX_EXTRA_READ`/`_WRITE` relative or `..` | Refused |
+| C17 | Write grant typed `/tmp/x` or `/var/x` | Profile has both spellings |
 
 ## D. Profile text (SBPL)
 
@@ -66,7 +72,9 @@ Do each check for the checked file and for each grant.
 | D2 | Unit test for each D1 character | Fails when that guard removed |
 | D3 | `sbpl <profile> | tail -15` for preset, `extraWrite: ~`, project `extraRead: ~/.cube-sandbox` | Deny rules last lines; 0 allow lines after first deny |
 | D4 | Each path in profile | Absolute |
-| D5 | Command in folder under HOME (`~/bin`) | No read grant for all HOME, or deny `~/.ssh` and other secret folders |
+| D5 | Command in folder under HOME (`~/bin`) | No read grant for all HOME, or deny `~/.ssh` and secret folders |
+| D5b | Each control character (ESC and others) in a path | Refused |
+| D6 | Grant for `/`, `~`, `/Users` | Refused |
 
 ## E. Files the tool reads
 
@@ -89,6 +97,9 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | F2 | Unknown flag on each verb: launch, show, sbpl, new, list, clean, probe | Refused |
 | F3 | Backend path | Absolute; no PATH lookup |
 | F4 | Preflight fails | Nothing runs |
+| F5 | Each exception type | Contract exit code, no stack trace (test: non-UTF-8 stdin) |
+| F6 | `--help`/`--version` after `--` or in tail | Go to child, not tool |
+| F7 | Repeated `--file`/`--yaml`, extra positional | Refused |
 
 ## G. Secret values
 
@@ -98,6 +109,8 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | G2 | Search `.sb`, `.src`, spawn log, banner | 0 matches |
 | G3 | 10 malformed env files/manifests | 0 matches in error text |
 | G4 | Value on wrong side of `pass:` | Not echoed |
+| G5 | Secret as argument of launched command | Not in spawn log |
+| G6 | `.src` content, description, file stem, folder name with ESC bytes | Printed without control bytes |
 
 ## H. Other channels
 
@@ -126,7 +139,7 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | J3 | `dart test --exclude-tags integration` | 0 failed, 0 skipped |
 | J4 | CRAP | Max below threshold, **0 N/A** |
 | J5 | Integration suite on real macOS host | Passed, 0 security skips |
-| J6 | Kernel proof script | No `LEAK` line (known inherent limits must be documented/pinned and ruled by owner) |
+| J6 | Kernel proof script | No unexpected `LEAK`; known inherent limits documented/pinned and owner-ruled |
 | J7 | Pre-commit hook | Wired (`core.hooksPath`); fails when a tool is absent |
 | J8 | CI | Green on exact head |
 
@@ -138,6 +151,88 @@ Files: profiles, env files, `services.yaml`, folder groups, `.sb`, `.src`, `--fi
 | K2 | Each limit a test pins | Written in README, docs/config.md, GOAL, SKILL, agents_md.dart |
 | K3 | Each behaviour statement | Agrees with code and issue |
 | K4 | Kernel statement without kernel test | Marked "not proven" |
+
+## L. Project profile (untrusted)
+
+| # | Check | Pass |
+|---|---|---|
+| L1 | Project profile with `extraWrite: ~`, `agentRoot: ~`, `widenToDotParent`, or grant to secret folder | Refused |
+| L2 | Project profile same name as preset/user profile | Loud warning; banner shows source and command |
+| L3 | Project profile changes command | Banner shows command |
+| L4 | `--file`/`--use-env <path>` file under write grant | Grants, command, inject refused, not only `pass:` |
+| L5 | Profile name `../x`, absolute, leading `-` | Refused |
+| L6 | File stem from `--file` | Validated as name |
+
+## M. Secret locations and parent grants
+
+| # | Check | Pass |
+|---|---|---|
+| M1 | Grant covering parent (`~`, `/Users/<u>`, `~/Library`) | Profile denies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.netrc`, `~/.config/gh`, `~/Library/Keychains`, browser profiles |
+| M2 | Persistence places `~/.zshrc`, `~/.bashrc`, `~/.profile`, `~/Library/LaunchAgents`, `~/bin`, PATH folders | Same denies/limits |
+| M3 | Command in `~/bin`, `~/.cargo/bin`, `~/.local/bin`, `~/go/bin` | Read grant is command folder only |
+| M4 | HOME outside `/Users` | Read denies apply |
+| M5 | cube-sandbox binary/install folder (custom too) | Child cannot write |
+| M6 | Child reads `/Library/Keychains`, `/private/etc`, `/private/var/run`, other programs' `/private/tmp` | Denied or documented limit |
+| M7 | `/tmp/claude*`, `/tmp/cc-socks*` prefixes | Limited to current user or documented limit |
+
+## N. Channels left open by `(allow default)`
+
+For each: kernel test showing real result, and a deny rule or documented limit.
+
+| # | Channel | Pass |
+|---|---|---|
+| N1 | Network in/out, unix sockets (ssh-agent, Docker, tmux, IDE) | Test + deny/limit |
+| N2 | `open`, `osascript`, `launchctl`, `security`, `ssh`, `sudo`, `pbpaste`, `defaults`, `screencapture` | Test + deny/limit |
+| N3 | Mach services: Keychain, clipboard, AppleEvents, cfprefsd, launchd job submit | Test + deny/limit |
+| N4 | Signals/debug attach to other same-user processes | Test + deny/limit |
+| N5 | `sysctl`, process info, IOKit, shared memory | Test + deny/limit |
+
+## O. Persistence after the run
+
+| # | Check | Pass |
+|---|---|---|
+| O1 | Child writes `.git/hooks`, `.git/config`, `.githooks/`, `justfile`, `Makefile`, `package.json`, `.envrc`, project AGENTS.md/CLAUDE.md | Denied or documented limit + warning |
+| O2 | Child writes agent-root settings/hooks (`~/.claude`, `~/.pi`, `~/.omp`, `~/.fah`) | Documented limit |
+| O3 | Run 1 plants `.sb`/`.src` | Run 2 rewrites profile, does not use planted file |
+| O4 | Time between profile write and sandbox-exec open | File cannot be changed |
+| O5 | Fake `sandbox-exec` in writable PATH folder | Not used; backend `/usr/bin/sandbox-exec` only |
+
+## P. Files the tool writes
+
+| # | Check | Pass |
+|---|---|---|
+| P1 | `.cube-sandbox`, cache, `.sb.tmp.<pid>`, `.src`, `.gitignore`, scaffold, AGENTS.md, spawn log as symlink | Refused |
+| P2 | Each file | Exclusive create, mode 0600 (folders 0700) |
+| P3 | `CUBE_SANDBOX_SPAWN_LOG` in child-writable folder | Refused |
+| P4 | `clean` with symlinked cache folder | Deletes nothing outside |
+| P5 | `probe` after error | Leaves no file in HOME/project |
+
+## Q. Processes and parsing
+
+| # | Check | Pass |
+|---|---|---|
+| Q1 | Command with leading `-` | Does not go to sandbox-exec option parser (use `--`) |
+| Q2 | Preflight/probe children | Timeout |
+| Q3 | Under `--wait`: SIGTERM/SIGHUP | Stop child; no orphan |
+| Q4 | Tool open file descriptors | Not inherited by child |
+| Q5 | YAML large alias tree, deep nesting, 100 MB | Refused with limit |
+| Q6 | FIFO/device as profile file | Refused, no hang |
+| Q7 | Non-UTF-8 profile/env file | Refused, not replaced silently |
+| Q8 | `inject:` value `010`, `yes`, `1e3` | Refused or kept as written |
+| Q9 | Duplicate key, unknown key, multi-document, `<<` merge | Refused |
+
+## R. CI, dependencies, release
+
+| # | Check | Pass |
+|---|---|---|
+| R1 | Each action pinned by SHA | Yes |
+| R2 | No job with write token runs PR code | Yes |
+| R3 | `dart pub get --enforce-lockfile`; crap4dart/npm/Dart SDK pinned | Yes |
+| R4 | No `pull_request_target`; `persist-credentials: false` | Yes |
+| R5 | No unused dependency (`args` unused now) | Yes |
+| R6 | `install.sh`: missing/wrong checksum stops install; token not sent to override URL; checksum signature/second origin | Yes |
+| R7 | Release binary signed/notarized; quarantine not removed | Yes |
+| R8 | Kernel proof script in repository | Yes |
 
 ## Questions for each new input, flag, or config source
 

@@ -4,7 +4,7 @@ cube-sandbox agent rules. Full detail: `docs/security/AGENT_SECURITY_CHECKLIST.m
 
 **Process:** repro defect before fix; one writer/cwd or worktree, ≤4 agents; hard-timeout probes, kill `claude`/`sandbox-exec`/`expect` orphans; loud skips only; assign issue, keep `in progress`, comment decisions.
 
-**Checks:** every `lib/`/`bin/` change runs A–K in `docs/security/AGENT_SECURITY_CHECKLIST.md`.
+**Checks:** every `lib/`/`bin/` change runs A–R in `docs/security/AGENT_SECURITY_CHECKLIST.md`; current inventory failures are merge blockers.
 
 **Rules:**
 R1 tool-read files closed to child: profiles/env/`services.yaml`/folder-groups/`.sb`/`.src`; deny r+w as-typed+realpath (`~/.cube-sandbox`, `--file`, `--use-env <path>`).
