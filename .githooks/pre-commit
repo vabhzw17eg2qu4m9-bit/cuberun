@@ -50,9 +50,11 @@ fi
 
 # 3. Process-start env gate (AGENTS.md §3 item 4 / R2) — only when lib/bin
 #    Dart sources are staged. Every io.Process.start/run call site must declare
-#    an explicit environment AND a controlled includeParentEnvironment, so the
-#    child env is an allow-list and never inherited by default. A new call site
-#    that omits it fails LOUDLY until the author makes the env explicit.
+#    an explicit environment AND a CONTROLLED includeParentEnvironment value:
+#    the gate accepts `false` or the `environment == null` seam and rejects a
+#    literal `true` (inheritance), so the child env is an allow-list and never
+#    inherited by default. A new call site that omits it or inherits fails
+#    LOUDLY until the author makes the env explicit.
 #    §3 items 5/6/10 are MANUAL PR steps (they need reviewer judgment or the
 #    compiled binary) — see docs/security/AGENT_SECURITY_CHECKLIST.md §3.
 if echo "$STAGED_DART" | grep -qE '^(lib|bin)/'; then
@@ -61,9 +63,14 @@ if echo "$STAGED_DART" | grep -qE '^(lib|bin)/'; then
   if [ -n "$PROCESS_SITES" ]; then
     while IFS=: read -r GATE_FILE GATE_LINE _REST; do
       [ -n "$GATE_FILE" ] || continue
-      GATE_WINDOW=$(sed -n "$((GATE_LINE + 1)),$((GATE_LINE + 25))p" "$GATE_FILE" 2>/dev/null || true)
-      if ! printf '%s' "$GATE_WINDOW" | grep -q 'includeParentEnvironment:'; then
-        echo "❌ $GATE_FILE:$GATE_LINE — io.Process.start/run without includeParentEnvironment nearby (AGENTS.md §3 item 4 / R2: the child env is an allow-list)" >&2
+      # Window INCLUDES the call line: a one-line shape with the flag inline
+      # is caught too; the call line alone can never pass the value check.
+      GATE_WINDOW=$(sed -n "$GATE_LINE,$((GATE_LINE + 25))p" "$GATE_FILE" 2>/dev/null || true)
+      # Value-aware, not presence: accept an explicit `false` or the
+      # `environment == null` seam; a literal `true` (env inheritance) or any
+      # other value fails LOUDLY (R2: the child env is an allow-list).
+      if ! printf '%s' "$GATE_WINDOW" | grep -qE 'includeParentEnvironment:[[:space:]]*(false|environment[[:space:]]*==[[:space:]]*null)'; then
+        echo "❌ $GATE_FILE:$GATE_LINE — io.Process.start/run without a controlled includeParentEnvironment (false or environment == null) nearby (AGENTS.md §3 item 4 / R2: the child env is an allow-list; a literal true inherits)" >&2
         GATE_FAIL=1
       fi
     done <<< "$PROCESS_SITES"

@@ -30,7 +30,12 @@ Each rule comes from a defect that was found in this project.
 Applies to profiles, env files, `services.yaml`, folder groups, the staged `.sb`
 profile, and the `.src` stamp. The dot-dir files (`~/.cube-sandbox`,
 `<proj>/.cube-sandbox`) are denied read AND write on the path as typed and on the
-real path, and the carve-out holds under every grant. A file given by `--file` or
+real path, and the carve-out holds under every grant. The dot-dir config files
+(`services.yaml`, folder groups, the `.src` stamp) are closed to the child by
+these denies; they carry no trust verdict and are NOT required to be read
+through open-once — open-once (R6, issue #214 AC16) pins the manifest and env
+files, where the opened bytes and realpath decide the trust verdict. A file
+given by `--file` or
 `--use-env <path>` that lies UNDER a write grant is NOT closed: the confined child
 can read it via that grant. The trust refusal stops `pass:`/`agentRootEnv`
 escalation from an untrusted source; it does not make the source's bytes
@@ -120,8 +125,11 @@ Every channel needs a negative test or a documented, accepted limit.
 3. CRAP: max is below the threshold, and no function shows N/A.
 4. `grep -rn "Process\.\(start\|run\)" lib/` — each call has an explicit environment
    and `includeParentEnvironment: false`.
-5. `grep -rn "readAsString" lib/` — no config file is read without the open-once
-   function.
+5. `grep -rn "readAsString" lib/` — manifest and env files are read only
+   through the open-once function; the remaining bare reads are dot-dir config
+   files (`services.yaml`, folder groups, `.src` stamps) — closed to the child
+   by the dot-dir denies (R1) and outside the open-once scope (AC16 pins
+   manifest/env files only).
 6. For a change in `lib/src/sbpl.dart` or in grants: run
    `cube-sandbox sbpl <profile> | tail -12` for a preset, for `extraWrite: ~`, and
    for a project profile with `extraRead: ~/.cube-sandbox`. The deny rules must be
@@ -138,14 +146,21 @@ Operational notes (issue #214 audit gap — which items are automated vs manual)
 
 - Item 4 is AUTOMATED by `.githooks/pre-commit`: a process-start env gate that runs
   only when lib/bin Dart sources are staged and fails loudly if any
-  `io.Process.start`/`io.Process.run` call site lacks a nearby
-  `includeParentEnvironment:`. A new call site that omits the explicit child env is
-  blocked until the author makes it explicit (R2).
+  `io.Process.start`/`io.Process.run` call site lacks a nearby CONTROLLED
+  `includeParentEnvironment:` — the gate accepts `false` or the
+  `environment == null` seam and rejects a literal `true` (inheritance). A new
+  call site that omits the explicit child env or inherits is blocked until the
+  author makes it explicit (R2). The manual grep remains the true gate for the
+  explicit `environment:` argument itself.
 - Items 5, 6 and 10 remain MANUAL PR steps — they need reviewer judgment or the
   compiled binary, so they are not a safe grep gate:
-  - Item 5: run `grep -rn "readAsString" lib/` and confirm every config-file read
-    goes through `openOnceText` (`lib/src/open_once.dart`); a bare `readAsString`
-    on a config path is the defect.
+  - Item 5: run `grep -rn "readAsString" lib/` and confirm every manifest/env-file
+    read goes through `openOnceText` (`lib/src/open_once.dart`); a bare
+    `readAsString` on a manifest or env path is the defect. The bare reads that
+    remain in lib/ (`loadServiceProfiles`, `loadFolderGroups`, `readSourceStamp`)
+    are dot-dir config files — closed to the child by the dot-dir denies (R1),
+    carrying no trust verdict, and outside AC16's open-once scope (manifest/env
+    files only). Do not flag them as defects.
   - Item 6: build the binary (`just build`), then run
     `cube-sandbox sbpl <profile> | tail -12` for a preset, for `extraWrite: ~`, and
     for a project profile with `extraRead: ~/.cube-sandbox`; the deny rules must be

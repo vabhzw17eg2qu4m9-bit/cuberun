@@ -1074,6 +1074,10 @@ exit 0
           markTestSkipped(
             'python3/ctypes unavailable on this host: ${probe.stderr}',
           );
+          // markTestSkipped does NOT unwind the test body — return or the
+          // rest of the test would run and turn the loud skip into a red
+          // failure.
+          return;
         }
         // SHAPE: the default headless spawn-and-exit (#53) — NO `--wait`. The
         // launcher is GONE at spawn (its exit code is awaited below), so the
@@ -1260,6 +1264,10 @@ with open(sys.argv[1], 'w') as f:
           markTestSkipped(
             'python3/ctypes unavailable on this host: ${probe.stderr}',
           );
+          // markTestSkipped does NOT unwind the test body — return or the
+          // rest of the test would run and turn the loud skip into a red
+          // failure.
+          return;
         }
         // E2E-13b pins the ANCESTOR channel under the default shape. This
         // row pins the GENERAL same-user limit (the R11 wording): the

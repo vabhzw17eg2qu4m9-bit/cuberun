@@ -19,7 +19,7 @@ R11 docs state limits; no "impossible/invisible/can never"; limits: non-platform
 
 **Channels (negative test or documented limit):** `extraRead`/`extraWrite`/`extraWritePrefix`, HOME/TMPDIR/project/agentRoot; dot-dir r+w; symlink/hardlink/rename/missing-dir; source trust project/user/`--file`/stdin/inline; relative/`..`/symlink-out/open-once; env shapes exec/spawn/`--wait`/probe/preflight; `sysctl`/`ps`; artifact leaks.
 
-**Pre-commit (`lib/`):** format-check; analyze; non-integration 0 failed/0 skipped; CRAP max<threshold, no N/A; `grep Process.start|run lib/` explicit env+`includeParentEnvironment: false`; `grep readAsString lib/` open-once; `sbpl` preset/`extraWrite: ~`/project `extraRead: ~/.cube-sandbox` → `tail -12` denies last; profile-text input test with `"`; new source/flag PR: can child read/write? can project set?; mutate rule→unit fails; fixture-string scan 0 matches.
+**Pre-commit (`lib/`):** format-check; analyze; non-integration 0 failed/0 skipped; CRAP max<threshold, no N/A; `grep Process.start|run lib/` explicit env+`includeParentEnvironment: false`; `grep readAsString lib/`: manifest/env reads open-once; dot-dir config bare reads documented; `sbpl` preset/`extraWrite: ~`/project `extraRead: ~/.cube-sandbox` → `tail -12` denies last; profile-text input test with `"`; new source/flag PR: can child read/write? can project set?; mutate rule→unit fails; fixture-string scan 0 matches.
 
 **Pre-merge:** integration real macOS, no security skip; kernel proof no `LEAK`; review items closed/limited; issue/docs agree; CI green exact head; clean review+audit; owner signal.
 

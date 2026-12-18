@@ -69,9 +69,11 @@ const List<ServiceGrant> kServiceCatalog = <ServiceGrant>[
 List<String> get serviceCatalogIds => [for (final g in kServiceCatalog) g.id];
 
 /// Resolved folder grants for a set of `--use-*` flags: expanded, deduped,
-/// sorted. [env] carries services.yaml env overlays for the confined
-/// child; [warnings] carries E10 blocklisted-read acknowledgements (loud,
-/// never silent) from config profiles.
+/// sorted. [env] carries the services.yaml env overlays (first occurrence
+/// wins) as a resolution-time view — the child env is built by the runtime
+/// inject fold under default-deny (see the [env] field note); [warnings]
+/// carries E10 blocklisted-read acknowledgements (loud, never silent) from
+/// config profiles.
 final class ServiceGrantsResolved {
   /// Creates a resolved grant set.
   const ServiceGrantsResolved({
@@ -91,8 +93,12 @@ final class ServiceGrantsResolved {
   /// The flag set that produced these grants (for banners/keying).
   final Set<String> used;
 
-  /// Env overlay from config profiles (first occurrence wins), injected
-  /// into the confined command's environment at launch.
+  /// Env overlay from config profiles (first occurrence wins). NOTE: this is
+  /// NOT the injection path — under issue #214 default-deny the services.yaml
+  /// `env:` overlay reaches the child ONLY through the runtime inject fold
+  /// (runtime.dart `_serviceInjectInputs`, filtered by the env policy). Kept
+  /// for resolution-time introspection and the merge unit pin; no lib/ code
+  /// reads it at launch.
   final Map<String, String> env;
 
   /// Non-fatal operator acknowledgements (config-profile blocklisted
