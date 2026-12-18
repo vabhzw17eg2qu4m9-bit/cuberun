@@ -4,6 +4,8 @@ cube-sandbox agent rules. Full detail: `docs/security/AGENT_SECURITY_CHECKLIST.m
 
 **Process:** repro defect before fix; one writer/cwd or worktree, ≤4 agents; hard-timeout probes, kill `claude`/`sandbox-exec`/`expect` orphans; loud skips only; assign issue, keep `in progress`, comment decisions.
 
+**Release:** ONLY via `just release <tag> "<notes>"` (one command: build + dist + all 3 assets + curl self-check). Bump the version first (`pubspec.yaml` + `kCubeSandboxVersion` in `lib/src/cli.dart`). NEVER `gh release create` by hand without assets — an asset-less release 404s the installer URL (`/releases/latest/download/install.sh`; v0.10.0 incident).
+
 **Checks:** every `lib/`/`bin/` change runs the A–R tables + additions in `docs/security/AGENT_SECURITY_CHECKLIST.md`; current failures are merge blockers.
 
 **Rules:**
