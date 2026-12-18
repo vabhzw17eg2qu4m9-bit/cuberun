@@ -46,6 +46,11 @@ dist: build
     rm -rf build/dist-stage
     cd build && shasum -a 256 cube-sandbox-macos-arm64.tar.gz > cube-sandbox-checksums.sha256
 
+# Wire the pre-commit hook (J7): git runs .githooks/pre-commit only when
+# core.hooksPath points at it. Run once per clone.
+hooks:
+    git config core.hooksPath .githooks
+
 # Cut a release in ONE command — assets can never be forgotten:
 # build -> dist -> create the GitHub release WITH all three assets
 # (tarball, checksums, install.sh) -> verify the latest-download URLs.
