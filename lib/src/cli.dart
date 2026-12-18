@@ -30,7 +30,7 @@ import 'service_profiles.dart';
 import 'stage.dart';
 
 /// cube-sandbox version (kept in one place for `--version` and CI smoke).
-const String kCubeSandboxVersion = '0.10.0';
+const String kCubeSandboxVersion = '0.11.0';
 
 const String _usage =
     '''
