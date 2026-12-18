@@ -261,6 +261,15 @@ intentionally leaves in place. When the ambient env is clean of
 secret-shaped names the migration warning never prints — it fires only
 when a launch drops secret-shaped names.
 
+Manifest and env files are opened ONCE: the trust verdict uses the real
+path of the OPENED descriptor, and the parsed bytes come from that same
+descriptor (no check-then-reread). A `--file` manifest or a `--use-env <path>`
+item under a write grant of the run is refused when it carries `pass:`;
+keep trusted manifests/env files outside every write grant (for example
+`~/.cube-sandbox/`). Project profiles never carry `pass:` — their env keys
+arrive only via `--use-env`. Repo-agent security checks live in
+`docs/security/AGENT_SECURITY_CHECKLIST.md`.
+
 Known limit (`--wait`): the blocking shape keeps the launcher resident for
 the whole run, and its environ must carry the host variables `pass:`
 resolves. The `probe` verb likewise keeps the launcher resident while its
