@@ -53,16 +53,16 @@ dist: build
 # Usage: just release v0.10.0 "release notes"
 release tag notes:
     just dist
-    gh release create $tag \
+    gh release create {{ tag }} \
         build/cube-sandbox-macos-arm64.tar.gz \
         build/cube-sandbox-checksums.sha256 \
         install.sh \
-        --title "cube-sandbox $tag" --notes "$notes"
+        --title "cube-sandbox {{ tag }}" --notes "{{ notes }}"
     @curl -fsSL -o /dev/null \
         "https://github.com/vabhzw17eg2qu4m9-bit/cuberun/releases/latest/download/install.sh"
     @curl -fsSL -o /dev/null \
         "https://github.com/vabhzw17eg2qu4m9-bit/cuberun/releases/latest/download/cube-sandbox-macos-arm64.tar.gz"
-    @echo "release $tag published with all 3 assets; latest-download URLs verified"
+    @echo "release {{ tag }} published with all 3 assets; latest-download URLs verified"
 
 # Everything CI runs, in order.
 ci: format-check analyze test
