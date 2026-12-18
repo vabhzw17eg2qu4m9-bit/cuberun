@@ -28,6 +28,8 @@ library;
 import 'package:yaml/yaml.dart';
 
 import 'exceptions.dart';
+import 'env_grammar.dart';
+import 'manifest_schema.dart';
 import 'paths.dart';
 
 final RegExp _namePattern = RegExp(r'^[a-z][a-z0-9-]*$');
@@ -51,6 +53,24 @@ enum HarnessNetwork {
   };
 }
 
+/// A parsed `spec.env` block: the forwarded host variables (`pass`,
+/// SANDBOX_NAME: HOST_NAME) and the injected literals (`inject`). Empty by
+/// default — default-deny means a manifest that says nothing gets the base
+/// set and nothing else.
+final class SpecEnv {
+  /// Creates an env block; empty maps = no pass/inject.
+  const SpecEnv({this.pass = const {}, this.inject = const {}});
+
+  /// Forwarded host variables, SANDBOX_NAME: HOST_NAME.
+  final Map<String, String> pass;
+
+  /// Injected literal values, NAME: value.
+  final Map<String, String> inject;
+
+  /// Whether any `pass:` entry exists (the D9 migration-warning gate).
+  bool get hasPass => pass.isNotEmpty;
+}
+
 /// A parsed harness manifest (identity + launch command + folder grants).
 final class HarnessSpec {
   /// Creates a spec; defaults mirror the yaml schema.
@@ -65,6 +85,7 @@ final class HarnessSpec {
     this.extraWrite = const [],
     this.extraWritePrefix = const [],
     this.network = HarnessNetwork.open,
+    this.env = const SpecEnv(),
   });
 
   /// Harness name, `^[a-z][a-z0-9-]*$` (enforced at parse).
@@ -101,13 +122,27 @@ final class HarnessSpec {
   /// Network stance (open only in v1).
   final HarnessNetwork network;
 
+  /// The `spec.env` block (default-deny pass/inject). Carried through the
+  /// rekey path and `toYamlText()` or it is silently dropped (E8).
+  final SpecEnv env;
+
   /// Parses manifest yaml TEXT (used by presets, resolver and scaffold
-  /// round-trips). [sourcePath] names the document in error messages.
+  /// round-trips). [sourcePath] names the document in error messages. A
+  /// duplicate YAML key ANYWHERE in the document fails as [ConfigException]
+  /// in `<source>:<line>: invalid yaml:` form (exit 2) — never the bare
+  /// YamlException crash (exit 255).
   static HarnessSpec fromYamlText(
     String text, {
     String sourcePath = 'manifest',
   }) {
-    final Object? node = loadYaml(text);
+    final Object? node;
+    try {
+      node = loadYaml(text);
+    } on YamlException catch (e) {
+      throw ConfigException(
+        '$sourcePath:${(e.span?.start.line ?? 0) + 1}: invalid yaml: ${e.message}',
+      );
+    }
     return HarnessSpec.fromYaml(node, sourcePath: sourcePath);
   }
 
@@ -119,21 +154,21 @@ final class HarnessSpec {
       );
     }
     _checkKeys(node, const {
-      'apiVersion',
+      kApiVersionKey,
       'kind',
       'metadata',
       'spec',
     }, sourcePath);
 
-    final api = node['apiVersion'];
+    final api = node[kApiVersionKey];
     if (api == null) {
       throw ConfigException(
-        '$sourcePath.apiVersion: required (expected "cube-sandbox/v1")',
+        '$sourcePath.$kApiVersionKey: required (expected "$kManifestApiVersion")',
       );
     }
-    if (api is! String || api != 'cube-sandbox/v1') {
+    if (api is! String || api != kManifestApiVersion) {
       throw ConfigException(
-        '$sourcePath.apiVersion: must be "cube-sandbox/v1", got ${renderValue(api)}',
+        '$sourcePath.$kApiVersionKey: must be "$kManifestApiVersion", got ${renderValue(api)}',
       );
     }
 
@@ -184,6 +219,7 @@ final class HarnessSpec {
       'extraWrite',
       'extraWritePrefix',
       'network',
+      'env',
     }, '$sourcePath.spec');
 
     // command: string or argv list, required non-empty (AC1).
@@ -234,6 +270,8 @@ final class HarnessSpec {
       );
     }
 
+    final env = _parseSpecEnv(spec['env'], '$sourcePath.spec.env');
+
     return HarnessSpec(
       name: name,
       description: description as String?,
@@ -257,7 +295,35 @@ final class HarnessSpec {
         spec['network'],
         '$sourcePath.spec.network',
       ),
+      env: env,
     );
+  }
+
+  /// Parses the optional `spec.env` block: a map with `pass:`/`inject:`
+  /// only (unknown keys refused), sharing the env grammar with the env files
+  /// and services.yaml. Absent/null is a valid no-op (default-deny base only).
+  static SpecEnv _parseSpecEnv(Object? node, String where) {
+    if (node == null) return const SpecEnv();
+    if (node is! YamlMap) {
+      throw ConfigException(
+        '$where: must be a map with pass:/inject:, got ${node.runtimeType}',
+      );
+    }
+    for (final key in node.keys) {
+      if (key is! String || (key != 'pass' && key != 'inject')) {
+        throw ConfigException(
+          '$where.${key is String ? key : key.runtimeType}: unknown key '
+          '(allowed: [inject, pass])',
+        );
+      }
+    }
+    final maps = parseEnvMaps(
+      passNode: node['pass'],
+      injectNode: node['inject'],
+      passWhere: '$where.pass',
+      injectWhere: '$where.inject',
+    );
+    return SpecEnv(pass: maps.pass, inject: maps.inject);
   }
 
   /// Renders this spec back to canonical manifest yaml (used by
@@ -265,9 +331,9 @@ final class HarnessSpec {
   String toYamlText() {
     final b = StringBuffer();
     b.writeln(
-      '# cube-sandbox harness manifest — strict schema (apiVersion cube-sandbox/v1)',
+      '# cube-sandbox harness manifest — strict schema (apiVersion $kManifestApiVersion)',
     );
-    b.writeln('apiVersion: cube-sandbox/v1');
+    b.writeln('$kApiVersionKey: $kManifestApiVersion');
     b.writeln('kind: Harness');
     _emitMetadata(b);
     b.writeln('spec:');
@@ -282,8 +348,28 @@ final class HarnessSpec {
     _emitPathList(b, 'extraRead', extraRead);
     _emitPathList(b, 'extraWrite', extraWrite);
     _emitPathList(b, 'extraWritePrefix', extraWritePrefix);
+    _emitEnv(b);
     b.writeln('  network: open');
     return b.toString();
+  }
+
+  void _emitEnv(StringBuffer b) {
+    if (env.pass.isEmpty && env.inject.isEmpty) return;
+    b.writeln('  env:');
+    if (env.pass.isNotEmpty) {
+      b.writeln('    pass:');
+      final names = env.pass.keys.toList()..sort();
+      for (final name in names) {
+        b.writeln('      $name: ${env.pass[name]}');
+      }
+    }
+    if (env.inject.isNotEmpty) {
+      b.writeln('    inject:');
+      final names = env.inject.keys.toList()..sort();
+      for (final name in names) {
+        b.writeln('      $name: ${_quote(env.inject[name]!)}');
+      }
+    }
   }
 
   void _emitMetadata(StringBuffer b) {

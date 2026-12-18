@@ -22,7 +22,7 @@ String stageProfile({
   final gitignore = io.File('${dir.path}/.gitignore');
   if (!gitignore.existsSync()) {
     // `*` alone ignores everything INCLUDING this file: the cache must be
-    // invisible to the user's git status/add/commit (GOAL "gitignored
+    // hidden from the user's git status/add/commit (GOAL "gitignored
     // cache"). A `!.gitignore` negation would leak it back into status.
     gitignore.writeAsStringSync('*\n');
   }

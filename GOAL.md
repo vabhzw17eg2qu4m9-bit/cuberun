@@ -38,7 +38,7 @@ and makes a new confined harness a YAML file instead of a fork.
   never forbids commands: with the kernel folder restrictions in place,
   no command is dangerous — it simply cannot reach anything outside its
   grants (owner's exact reasoning, keep it verbatim in spirit).
-- **Pinned principle (v3):** confinement must be INVISIBLE to working
+- **Pinned principle (v3):** confinement must not change working
   commands — every tool command that works unconfined (e.g. `git pull`)
   must work identically under the profile, or the profile is wrong, not
   the command. The tool-compat matrix (below) is the proof, per tool,
@@ -102,7 +102,52 @@ Invariants:
 - **Network open at Layer 0** (`(allow network*)`) — deliberate, see E1;
   per-task denies are the inner cubes' job.
 - **No secrets in profiles:** manifests and staged `.sb` contain paths
-  only; the child's env is inherited, never logged.
+  only; the child env is default-deny (#214) — constructed per launch from
+  the pinned base set plus explicit `pass:`/`inject:` grants, never
+  inherited, never logged. `pass:` from the trusted USER DOT-DIR
+  (`~/.cube-sandbox/**` env sets and user manifests, via the opened
+  realpath) is honored even under a broad write grant — the SBPL dot-dir
+  denies (AC14) are path-based and ride last under broad grants
+  (kernel-pinned by the e2e suite), and the same rules
+  deny READS, so `extraRead` or HOME grants do not expose the dot-dir to
+  the confined child (hardlink-alias / ancestor-rename limits aside,
+  docs/config.md); PATH items under a write grant are refused, and a
+  realpath escaping the dot-dir is refused.
+- **Operator workflow (#214):** the operator scrubs secret-shaped values
+  OUT of the ambient/user environment themselves — the child env is never
+  inherited, so secrets left there are dead weight. Sandbox-needed values
+  are declared ONLY in the env files cube-sandbox explicitly uses
+  (`~/.cube-sandbox/env/*.yaml`, selected with `--use-env` by name or
+  path) or in a manifest `spec.env`: `inject:` literals for secrets that
+  must come from env files, `pass:` only for host variables the operator
+  intentionally leaves. No ambient inheritance. A clean ambient env
+  means the migration warning does not print (it fires only when a launch
+  drops secret-shaped names); a clean launcher env mitigates the `--wait`
+  limit below — but when the ambient env is NOT clean, still avoid
+  `--wait` for an untrusted harness.
+- **`--wait` env limit (#214):** the blocking shape keeps the launcher
+  resident, and its environ must carry the host variables `pass:` resolves;
+  the `probe` verb likewise keeps the launcher resident while its
+  diagnostic children run. On hosts where
+  `sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor
+  the confined child can read that resident launcher environ. The default
+  shapes leave no resident launcher environ (headless launch is gone at
+  spawn; the tty exec shape replaces the launcher image); a clean
+  launcher env additionally mitigates the limit — nothing secret-shaped
+  remains resident to read. For an untrusted harness with a NOT-clean
+  ambient env, launch without `--wait` or accept the limit.
+- **Same-user env read limit (#214):** the kernel boundary does not
+  isolate process environ between same-user processes — a confined child
+  can read the environment of other non-platform processes of the same
+  user (kernel-pinned between two confined children by the default-deny
+  e2e suite). That is the general form of the `--wait` limit above; the
+  child's OWN environment stays default-deny on every shape.
+- **`inject:`/project-profile limits (#214):** `inject:` values are plain
+  text on disk (env files/manifests — host-side readers of those files
+  read the literal). Secrets must NOT be in a project profile: project
+  profiles are untrusted and the project dir is rw, so the confined child
+  can read project files — the trust refusal stops `pass:`/`agentRootEnv`
+  escalation from them, not their readability.
 - **Signal faithfulness:** under `--wait`, a child killed by signal n
   ⇒ launcher exits `128 + n` (POSIX; the PoC's hard-coded 143 is
   generalized). In the default spawn-and-exit mode the terminal owns
@@ -183,7 +228,7 @@ anything outside the union of grants.
   parser (resolution: project > user > built-in catalog).
 - **excluded (with rationale):** `--use-ssh` and ANY grant touching
   `~/.ssh`, `~/.gnupg` or the login Keychain — never offered in the
-  catalog and impossible-by-construction from user snippets (path
+  catalog and user snippets cannot grant them (path
   blocklist, E10); `--use-docker` (the docker socket equals root on
   this host class).
 
@@ -204,13 +249,23 @@ without errors. Exhaustive verb inventory, tiered:
   granted `~/.gitconfig` + `~/.config/gh`; TLS for https remotes needs
   no carve-out at Layer 0 — system dirs (incl. `/etc/ssl` and its
   `/private/etc/ssl` spelling) stay readable by design (E1).
+  Known limit (issue #214, EC12/AC14): the profile write- AND read-denies
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` by path (dot-dir
+  carve-out, last-match-wins), so a confined git operation that changes
+  TRACKED files under `<proj>/.cube-sandbox/` fails with EPERM, and
+  nested cube-sandbox staging fails with EPERM too — the operator does
+  such operations on the host, never inside the profile. The confined
+  child also does not READ either dot-dir under the run's grants — the
+  denies are path-based; the hardlink-alias / ancestor-rename limits are
+  documented in docs/config.md.
 - **core — gh (with `--use-github`):** auth status · api · repo view ·
   issue/PR read+create · release view — token from `~/.config/gh`.
 - **core — the harnesses themselves:** `pi`, `omp`, `fa` each must
   START under their Layer-0 profile and complete a trivial headless run
   answering OK (pi: `pi --no-session -p "Reply with OK"`; omp/fa:
-  equivalent headless modes) — provider keys arrive via inherited env
-  (never logged), egress rides the open Layer-0 network (E1).
+  equivalent headless modes) — provider keys arrive via explicit env
+  grants (`spec.env.pass:` / `--use-env`, never inherited, never logged),
+  egress rides the open Layer-0 network (E1).
 - **second tier (opt-in, follow-up):** glab (with `--use-gitlab`),
   node/npm/npx (with `--use-npm`/`--use-nvm`), cargo, uv, pip — same
   full-verb treatment per tool as they gain flags.
@@ -394,7 +449,8 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
   passes through; the probe still must pass (E2E tolerates the warning).
 - **E4 — SBPL literal injection.** Manifest/env paths containing `"`,
   newline, or `..` climbs are REJECTED at parse/resolve
-  (impossible-by-construction); UT feeds attack strings.
+  (a forbidden-character string cannot reach the profile text); UT feeds
+  attack strings.
 - **E5 — PATH lookup happens INSIDE the sandbox.** The dir holding the
   command (and its shebang interpreter, e.g. node for pi) must be
   read-granted or nothing starts; runtime-prefix detection covers
@@ -402,7 +458,8 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
 - **E6 — signals.** Ctrl-C reaching the child (SIGINT) must surface as
   130, not cube-sandbox's own exit; UT on the mapping.
 - **E7 — stale staged profiles.** Content-keyed filenames make
-  collisions impossible; identical text is not rewritten (mtime
+  accidental collisions a negligible risk (first 10 hex of md5);
+  identical text is not rewritten (mtime
   stable). Superseded keys are NOT silently harmless (issue #69): each
   staged profile carries a `.src` provenance stamp so a changed source
   under a live key is loud, a differing same-stem copy in another chain
@@ -424,7 +481,7 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
   Keychains` (and their `/private` spellings) are rejected at resolve
   from every DECLARATIVE source — built-in catalog, user service
   snippets, manifest `extraRead`/`extraWrite` —
-  impossible-by-construction; REG byte-scans every emitted profile for
+  and REG byte-scans every emitted profile for
   those allow lines. The single escape hatch is the human-typed
   `CUBE_SANDBOX_EXTRA_READ` env knob (operator's explicit decision): it is
   honored but NEVER silent — `launch`/`show` print a loud ⚠ banner naming

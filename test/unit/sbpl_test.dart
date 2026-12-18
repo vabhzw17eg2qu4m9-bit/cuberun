@@ -1,3 +1,4 @@
+import 'package:cube_sandbox/src/exceptions.dart' show ConfigException;
 import 'package:cube_sandbox/src/harness_manifest.dart';
 import 'package:cube_sandbox/src/runtime.dart';
 import 'package:cube_sandbox/src/sbpl.dart';
@@ -339,5 +340,125 @@ void main() {
     final text = emitProfile(rt()).text;
     expect(text.endsWith('\n'), isTrue);
     expect(text, emitProfile(rt()).text);
+  });
+
+  // PR #229 defect 4 — SBPL text injection: a folder name carrying a quote
+  // or newline (e.g. a symlinked `.cube-sandbox` whose realpath is
+  // `x"))(allow file-write*)(deny file-write* (subpath "/q`) would close the
+  // quoted literal early and inject a bare rule. Emit must refuse to emit
+  // such a path (fail closed), never produce injectable text.
+  group('PR #229 defect 4: emit refuses quote/newline paths (no injection)', () {
+    HarnessRuntime rtWithDotDirReal(String real) => HarnessRuntime(
+      projDir: '/Users/dev/proj',
+      agentRoot: '/Users/dev/.pi',
+      tmp: '/private/var/folders/ab/T123',
+      projDotDirReal: real,
+    );
+
+    test('a quoted dot-dir realpath is refused, not emitted', () {
+      const hostile =
+          '/Users/dev/proj/x"))(allow file-write*)(deny file-write* (subpath "/q';
+      expect(
+        () => emitProfile(rtWithDotDirReal(hostile)),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a newline in a write grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a\nb'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a quote in the agent root is refused', () {
+      expect(
+        () => emitProfile(rt(agentRoot: '/Users/dev/a"b')),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a clean dot-dir realpath emits normally (no false positive)', () {
+      final text = emitProfile(
+        rtWithDotDirReal('/Users/dev/proj/.cube-sandbox'),
+      ).text;
+      expect(
+        text,
+        contains('(deny file-read* (subpath "/Users/dev/proj/.cube-sandbox"))'),
+      );
+      expect(
+        text,
+        contains(
+          '(deny file-write* (subpath "/Users/dev/proj/.cube-sandbox"))',
+        ),
+      );
+    });
+  });
+
+  group('N3: emit refuses backslash/control paths (SBPL quoting)', () {
+    // A backslash escapes the SBPL closing quote — `(subpath "/a\")` is
+    // "Error reading string" (sandbox-exec exit 65), a crafted continuation is
+    // "unbound variable" — so a backslash emits an unparseable/mis-parsed
+    // profile. Emit refuses it (fail closed), the SAME policy as the
+    // parse-time sanitation (containsForbiddenPathChar).
+    test('a backslash in a write grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a\\b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a trailing backslash in a read grant path is refused', () {
+      expect(
+        () => emitProfile(rt(extraRead: ['/Users/dev/a\\'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a backslash in the dot-dir realpath is refused', () {
+      expect(
+        () => emitProfile(
+          HarnessRuntime(
+            projDir: '/Users/dev/proj',
+            agentRoot: '/Users/dev/.pi',
+            tmp: '/private/var/folders/ab/T123',
+            projDotDirReal: '/Users/dev/proj/x\\y',
+          ),
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a control char (tab) in the agent root is refused', () {
+      expect(
+        () => emitProfile(rt(agentRoot: '/Users/dev/a\tb')),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    // MUTATION PINS: if the CR/NUL control-char guard is removed from
+    // containsForbiddenPathChar, these two fail (the path would emit and the
+    // kernel would mis-read the literal). Built via fromCharCode so the source
+    // carries no raw control byte.
+    test('a carriage return in a write grant path is refused (CR pin)', () {
+      final cr = String.fromCharCode(0x0d);
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a${cr}b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a NUL in a write grant path is refused (NUL pin)', () {
+      final nul = String.fromCharCode(0x00);
+      expect(
+        () => emitProfile(rt(extraWrite: ['/Users/dev/a${nul}b'])),
+        throwsA(isA<ConfigException>()),
+      );
+    });
+
+    test('a clean path with no forbidden char emits (no false positive)', () {
+      final text = emitProfile(rt(extraWrite: ['/Users/dev/work'])).text;
+      expect(text, contains('(allow file-write* (subpath "/Users/dev/work"))'));
+    });
   });
 }

@@ -39,13 +39,13 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    (`Harness`), `metadata.name` (`^[a-z][a-z0-9-]*$`),
    `metadata.description`, and `spec.command` / `agentRoot` /
    `agentRootEnv` / `widenToDotParent` / `extraRead` / `extraWrite` /
-   `network` (`open` only). An unknown key at ANY level is a hard
+   `env` (only `pass`/`inject`) / `network` (`open` only). An unknown key at ANY level is a hard
    `ConfigException` naming the YAML path (exit 2) — never ignored.
 2. **Paths are absolute or `~/`-prefixed**, no `..` segments, no
    trailing `/`, no quotes/newlines. `command` is a string or argv
    list — there is no shell, so no quoting or `$VAR` expansion.
 3. **Respect the E10 blocklist.** `~/.ssh`, `~/.gnupg`,
-   `~/Library/Keychains` (+ `/private` spellings) can never appear in
+   `~/Library/Keychains` (+ `/private` spellings) cannot appear in
    `agentRoot`, `extraRead`, `extraWrite` or `--use-*`: manifest paths
    and `CUBE_SANDBOX_EXTRA_WRITE` are rejected outright (exit 2). Do not
    work around this; ssh remotes failing auth under confinement is the
@@ -54,6 +54,16 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    A broken manifest must be caught by you, not at launch time.
 5. **Grants come from the user's request.** Add only the folders the
    user asked for; report exactly what you widened.
+6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
+   `~/.cube-sandbox` are write- AND read-denied by path under
+   confinement (issue #214 AC14 — last-match-wins path-based denies, even
+   under a broad `~` write grant; `extraRead` or a HOME read grant does
+   not expose the env dot-dir, though a hardlink alias or ancestor rename
+   can route around a path-based deny — a documented limit). A confined
+   git operation that
+   changes TRACKED files under `<proj>/.cube-sandbox/`, or nested
+   cube-sandbox staging, fails with EPERM by design — do such operations
+   on the host, never inside the profile.
 
 ## Workflow
 
@@ -139,5 +149,56 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    `write:` hitting a blocklisted root is rejected; a `read:` hit is
    honored with a loud ⚠ banner. The selection changes the staged
    profile key, so the next launch rebuilds.
-9. **Report.** File touched, keys changed, grants added (rw vs ro),
+9. **Env (default-deny).** The child's environment is default-deny: it
+   receives only the pinned base set present on the host plus explicit
+   grants — nothing else is forwarded. A profile may forward host
+   variables with `spec.env.pass:` (`SANDBOX_NAME: HOST_NAME`; shorthand
+   list accepted) and literals with `spec.env.inject:`. Reusable env sets
+   live in `~/.cube-sandbox/env/` (one file = one set, set name = file
+   stem; keys `apiVersion`/`description`/`pass`/`inject` only) and are
+   selected with `--use-env` (repeatable, comma-separated set names or
+   `.yaml` paths): `cube-sandbox launch --use-env anthropic <name>`. A
+   project profile may NOT carry `pass:` — its keys arrive ONLY via
+   `--use-env`; a path item's `pass:` is honored only OUTSIDE every write
+   grant, while a set or `user` manifest inside the trusted
+   `~/.cube-sandbox` dot-dir is honored even under a broad write grant
+   (issue #214 invariant 7: the AC14 SBPL dot-dir denies — write- AND
+   read-denies — are path-based and ride last under broad grants
+   (kernel-pinned), so `extraRead`/HOME grants do not expose the env
+   dot-dir; a realpath escaping the
+   dot-dir is refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
+   is auto-passed ONLY from a trusted source (user dot-dir file, inline
+   manifest) — a project profile's `agentRootEnv` is ignored with a
+   names-only stderr note, and no `pass:`/`inject:` entry from any source
+   may target its name (exit 2). Env names/values never touch the staged
+   profile key.
+   Recommended operator workflow (issue #214): scrub secret-shaped
+   values OUT of the ambient/user environment yourself — the child env is
+   never inherited, so secrets left there are dead weight. Declare the
+   values sandboxed programs need ONLY in the env files cube-sandbox
+   explicitly uses (`~/.cube-sandbox/env/*.yaml` via `--use-env`) or in a
+   manifest `spec.env`: `inject:` literals for secrets that must come from
+   env files, `pass:` only for host variables the operator intentionally
+   leaves. A clean ambient env means the migration warning does not print
+   (it fires only when a launch drops secret-shaped names).
+   Known limit (`--wait`, issue #214): the blocking shape keeps the launcher
+   resident, and its environ must carry the host variables `pass:` resolves;
+   the `probe` verb likewise keeps the launcher resident while its
+   diagnostic children run. On hosts where `sysctl(KERN_PROCARGS2)` returns
+   the environ of a non-platform ancestor the confined child can read that
+   launcher environ.
+   The default shapes leave no resident launcher environ; a clean
+   launcher env mitigates the limit — nothing secret-shaped remains
+   resident to read. For an untrusted harness with a NOT-clean ambient
+   env, launch without `--wait` or accept the limit.
+   Known limits (issue #214, stated as limits — not promises): the kernel
+   boundary does not isolate process environ between same-user processes
+   — a confined child can read the environment of other non-platform
+   processes of the same user (kernel-pinned between two confined
+   children); `inject:` values are plain text on disk (host-side readers
+   of the env file/manifest read the literal); secrets must NOT be in a
+   project profile — project profiles are untrusted and the project dir
+   is rw, so the confined child can read project files (the trust refusal
+   stops `pass:`/`agentRootEnv` escalation, not readability).
+10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.

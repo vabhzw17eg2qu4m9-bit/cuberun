@@ -17,9 +17,15 @@ LaunchSplit splitLaunchArgv(List<String> args) {
   for (var i = 0; i < args.length; i++) {
     final a = args[i];
     if (a == '--') return (args: args, tail: const <String>[]);
-    // --file/--yaml/--folders consume a value token; any other flag
-    // stands alone.
-    if (a == '--file' || a == '--yaml' || a == '--folders') i++;
+    // --file/--yaml/--folders/--use-env consume a value token; any other
+    // flag stands alone. (--use-env: issue #214 — one comma-separated token
+    // per occurrence, like --folders.)
+    if (a == '--file' ||
+        a == '--yaml' ||
+        a == '--folders' ||
+        a == '--use-env') {
+      i++;
+    }
     if (a.startsWith('--')) continue;
     final tail = args.sublist(i + 1);
     final dd = tail.indexOf('--');

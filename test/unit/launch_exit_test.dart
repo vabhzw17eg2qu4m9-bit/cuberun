@@ -61,7 +61,7 @@ void main() {
     'exec shape: unusable backend fails closed 126, nothing spawned',
     () async {
       // #113 — the exec path never Process.start()s: execvp either replaces
-      // this image (E2E-pinned, impossible to unit-test in-process) or
+      // this image (E2E-pinned, hard to unit-test in-process) or
       // fails with the image untouched. An ENOENT backend exercises the
       // failure arm: 126, the exec-specific diagnostic, and no child ever
       // existed — nothing ran unconfined.
@@ -80,12 +80,13 @@ void main() {
   );
 
   test(
-    'exec shape: bare backend name PATH-searches like Process.start',
+    'exec shape does not PATH-search: a bare backend fails closed 126',
     () async {
-      // #113 — the production backend is the bare name `sandbox-exec`;
-      // execvp(2) must resolve it the way Process.start resolves the spawn
-      // shapes (a bare execve would ENOENT — CI-proofed regression). An
-      // unresolvable name still fails closed 126 with the exec diagnostic.
+      // #214 AC13 — the premise "execvp PATH-searches like Process.start"
+      // is RETIRED: the exec shape runs execve on the ABSOLUTE backend
+      // path preflight resolved, so a bare (or non-existent) backend name
+      // is never searched for — it fails closed 126 with the exec
+      // diagnostic and nothing ran.
       final diag = <String>[];
       final code = await launchConfined(
         profilePath: '/dev/null',
@@ -162,22 +163,51 @@ void main() {
     expect(code, 0, reason: 'diagnostics are best-effort');
   });
 
-  // --- issue #204: services.yaml env overlay reaches the confined child.
+  // --- issue #214: default-deny env — the map IS the child environ.
 
-  test('environment overlay reaches the child (wait shape)', () async {
-    final dump = '${tmp.path}/env-with.txt';
+  test('the environment map IS the child environ (wait shape, '
+      'includeParentEnvironment: false)', () async {
+    // #214 IT-ENV-1/AC1/AC2 — the spawn shapes pass the FULL child env
+    // with includeParentEnvironment: false: no inherited launcher key
+    // survives (the old "overlay merged over the inherited environ"
+    // premise is retired). An EXACT-list assertion is unconstructible
+    // through the backend seam: /bin/sh adds PWD/SHLVL/_ of its own, and
+    // a non-shell Dart dumper is no cleaner — the macOS Dart VM injects
+    // __CF_USER_TEXT_ENCODING at startup (CoreFoundation). Fallback:
+    // the map keys ARE forwarded verbatim and the ONLY other keys are the
+    // backend's own — no launcher residue.
+    final dump = '${tmp.path}/env-exact.txt';
     final code = await launchConfined(
       profilePath: '/dev/null',
       command: const ['ignored'],
       backend: backend('env > "$dump"'),
       shape: LaunchShape.wait,
-      environment: {'CUBE_TEST_PROBE': 'visible'},
+      environment: const {'CUBE_TEST_ONLY': '1', 'CUBE_TEST_EMPTY': ''},
     );
     expect(code, 0);
+    final lines = File(dump).readAsStringSync().trim().split('\n')..sort();
+    expect(
+      lines,
+      containsAll(<String>['CUBE_TEST_EMPTY=', 'CUBE_TEST_ONLY=1']),
+      reason: 'the map IS forwarded verbatim (set-but-empty as empty, D4/EC1)',
+    );
+    const shellAdded = {'PWD', 'SHLVL', '_'};
+    for (final line in lines) {
+      final key = line.substring(0, line.indexOf('='));
+      expect(
+        key == 'CUBE_TEST_EMPTY' ||
+            key == 'CUBE_TEST_ONLY' ||
+            shellAdded.contains(key),
+        isTrue,
+        reason:
+            'no launcher/host key may leak into the child (default-deny): '
+            'only the map and the backend shell\'s own additions may appear',
+      );
+    }
     expect(
       File(dump).readAsStringSync(),
-      contains('CUBE_TEST_PROBE=visible'),
-      reason: 'overlay is merged over the inherited environ',
+      isNot(contains('HOME=')),
+      reason: 'no inherited key may leak into the child (default-deny)',
     );
   });
 

@@ -249,7 +249,7 @@ void main() {
       expect(text, contains('(allow file-write* (subpath "/w/profile-rw")'));
     });
 
-    test('serviceEnv surfaces on the runtime, never in the SBPL text', () {
+    test('service env rides envPolicy.inject, never in the SBPL text', () {
       final doc = parseServiceProfiles(
         'apiVersion: cube-sandbox/v1\nservices:\n'
         '  demo:\n    env:\n      SCRITCH_TOKEN: superslick\n',
@@ -257,7 +257,11 @@ void main() {
         home: '/Users/dev',
       );
       final rt = withProfiles(doc);
-      expect(rt.serviceEnv, {'SCRITCH_TOKEN': 'superslick'});
+      expect(
+        rt.envPolicy.inject['SCRITCH_TOKEN'],
+        'superslick',
+        reason: 'the services.yaml overlay folds into the child env policy',
+      );
       final text = emitProfile(rt).text;
       expect(
         text,

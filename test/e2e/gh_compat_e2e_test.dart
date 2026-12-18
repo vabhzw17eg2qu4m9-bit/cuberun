@@ -23,6 +23,25 @@ import '../helpers/e2e_helpers.dart' as h;
 /// Confined profiles the matrix runs (AC12 requires `pi`/`fa`).
 const _profiles = ['fa', 'pi'];
 
+/// E2E-12 (issue #214): the fixture HOME + the `gh` env set that forwards
+/// the token to the confined gh. The token rides the LAUNCHER env
+/// explicitly (host-side pass lookup); the confined child receives it
+/// ONLY via `--use-env gh` — never the ambient merge. The user dot-dir
+/// is the trusted env-set origin (its opened realpath inside
+/// `~/.cube-sandbox` is trusted EVEN under the tmp write grant the
+/// fixture HOME under systemTemp rides — issue #214 invariant 7 /
+/// AC14 dot-dir write-denies), so the bare set name `gh` resolves to
+/// `<home>/.cube-sandbox/env/gh.yaml`.
+String makeGhHome() {
+  final home = Directory.systemTemp.createTempSync('cube-sandbox-ghmx-home-');
+  addTearDown(() => home.deleteSync(recursive: true));
+  h.writeEnvSetFile(
+    '${home.path}/.cube-sandbox/env/gh.yaml',
+    pass: const {'GH_TOKEN': 'GH_TOKEN', 'GITHUB_TOKEN': 'GITHUB_TOKEN'},
+  );
+  return home.path;
+}
+
 void main() {
   final hostGuard = h.nestedSandboxDeniedReason();
 
@@ -45,7 +64,13 @@ void main() {
         return;
       }
 
-      final env = {'GH_TOKEN': token, 'GITHUB_TOKEN': token};
+      final env = {
+        'GH_TOKEN': token,
+        'GITHUB_TOKEN': token,
+        // E2E-12: fixture HOME — the `gh` env set resolves under it and
+        // the confined child's HOME is the fixture (explicit pass).
+        'HOME': makeGhHome(),
+      };
       final proj = Directory.systemTemp.createTempSync('cube-sandbox-ghmx-');
       addTearDown(() => proj.deleteSync(recursive: true));
 
@@ -87,9 +112,20 @@ void main() {
         for (final profile in _profiles) {
           // Exit fidelity is the subject here (confined == unconfined), so
           // the launch runs under --wait (issue #53: the default exit is
-          // the spawn status, not the harness's).
+          // the spawn status, not the harness's). E2E-12: the token reaches
+          // the confined gh ONLY via --use-env gh.
           final conf = h.launchCubeSandbox(
-            ['launch', '--use-github', '--wait', profile, '--', 'gh', ...full],
+            [
+              'launch',
+              '--use-github',
+              '--wait',
+              '--use-env',
+              'gh',
+              profile,
+              '--',
+              'gh',
+              ...full,
+            ],
             cwd: proj.path,
             env: env,
           );
@@ -121,6 +157,8 @@ void main() {
       final env = <String, String>{
         'GH_TOKEN': g.token!,
         'GITHUB_TOKEN': g.token!,
+        // E2E-12: fixture HOME — explicit --use-env gh pass, never ambient.
+        'HOME': makeGhHome(),
       };
       final proj = Directory.systemTemp.createTempSync('cube-sandbox-ghissue-');
       addTearDown(() => proj.deleteSync(recursive: true));
@@ -148,7 +186,17 @@ void main() {
       );
       created.addAll(_issueNumbers(base.stdout as String));
       final conf = h.launchCubeSandbox(
-        ['launch', '--use-github', '--wait', 'fa', '--', 'gh', ...args],
+        [
+          'launch',
+          '--use-github',
+          '--wait',
+          '--use-env',
+          'gh',
+          'fa',
+          '--',
+          'gh',
+          ...args,
+        ],
         cwd: proj.path,
         env: env,
       );
@@ -188,6 +236,8 @@ void main() {
       final env = <String, String>{
         'GH_TOKEN': g.token!,
         'GITHUB_TOKEN': g.token!,
+        // E2E-12: fixture HOME — explicit --use-env gh pass, never ambient.
+        'HOME': makeGhHome(),
       };
       final proj = Directory.systemTemp.createTempSync('cube-sandbox-ghpr-');
       addTearDown(() => proj.deleteSync(recursive: true));
@@ -294,6 +344,8 @@ void main() {
           'launch',
           '--use-github',
           '--wait',
+          '--use-env',
+          'gh',
           'fa',
           '--',
           'gh',

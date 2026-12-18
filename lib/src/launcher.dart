@@ -17,6 +17,8 @@ import 'dart:io' as io;
 
 import 'package:ffi/ffi.dart';
 
+import 'runtime.dart' show EnvPolicy;
+
 /// Maps a dart child exit code to the launcher's POSIX exit: dart reports
 /// signal deaths as NEGATIVE exit codes; `-9` (SIGKILL) becomes 137.
 int mapChildExit(int exitCode) => exitCode < 0 ? 128 - exitCode : exitCode;
@@ -62,22 +64,59 @@ String spawnLogLine({
   'wait': wait,
 });
 
+/// Builds the FULL child environment map from (hostEnv, policy): the base
+/// set ⊎ the `agentRootEnv` variable (when set on the host) ⊎ the mapped
+/// `pass` (only when the host variable exists — D4) ⊎ `inject` (replaces).
+/// Default-deny by construction: no host key outside the policy survives.
+/// The spawn shapes hand this map to Process.start with
+/// includeParentEnvironment: false; the exec shape turns it into an envp.
+Map<String, String> buildChildEnv({
+  required Map<String?, String?> hostEnv,
+  required EnvPolicy policy,
+}) {
+  final out = <String, String>{...policy.base};
+  final agentRootEnv = policy.agentRootEnv;
+  if (agentRootEnv != null) {
+    final v = hostEnv[agentRootEnv];
+    if (v != null) out[agentRootEnv] = v; // auto-pass, verbatim (AC11)
+  }
+  for (final e in policy.pass.entries) {
+    final v = hostEnv[e.value];
+    // D4: an absent host variable => the name does NOT exist, never empty.
+    if (v != null) out[e.key] = v;
+  }
+  out.addAll(policy.inject); // inject replaces (EC13)
+  return out;
+}
+
+/// The PURE envp builder (UT-3): given (hostEnv, EnvPolicy) the exact
+/// `KEY=VALUE` list for execve — `base ⊎ agentRootEnv ⊎ mapped(pass) ⊎
+/// inject`, nothing else. Entry ORDER is not semantically meaningful
+/// (POSIX envp; IT-ENV-1/AC4 compare SORTED child env).
+List<String> buildEnvp({
+  required Map<String?, String?> hostEnv,
+  required EnvPolicy policy,
+}) {
+  final env = buildChildEnv(hostEnv: hostEnv, policy: policy);
+  return [for (final e in env.entries) '${e.key}=${e.value}'];
+}
+
 /// Runs the confined child with inherited stdio; NEVER throws. `exec`
-/// replaces this image with the backend (execvp — PATH-searched like the
-/// spawn shapes, #113) — the call only
-/// returns (126) when the image could not be replaced: fail-closed,
-/// nothing ran. `spawnExit` returns the SPAWN status: 0 on successful
-/// spawn (the child's own exit is neither observed nor waited on), 126
-/// when the spawn itself failed. `wait` blocks and returns the child's
-/// mapped exit code instead, ignoring SIGINT so the harness's own signal
-/// death (GOAL E6: 130) is what surfaces — never cube-sandbox's.
-/// [backend] names the kernel backend executable (test seam, default
-/// `sandbox-exec`); [spawnLogPath] optionally receives one JSON spawn
-/// record per launch (issue #81, `CUBE_SANDBOX_SPAWN_LOG`).
-/// [environment] overlays extra vars onto the inherited environ (issue
-/// #204, services.yaml profiles) — identical semantics on every shape:
-/// spawn shapes pass them to Process.start, the exec shape setenv(2)s
-/// them before execvp so the caller's environ carries them in.
+/// replaces this image with the backend via execve(2) on the ABSOLUTE
+/// backend path preflight resolved, with an EXPLICIT envp (issue #214
+/// AC13): the child environ IS the constructed list — no residue by
+/// construction, no setenv/unsetenv mutation of the VM's environ. Any
+/// execve failure is fail-closed 126 (nothing ran). `spawnExit` returns the
+/// SPAWN status: 0 once the confined child is running, 126 when the spawn
+/// itself failed. `wait` blocks and returns the child's mapped exit code
+/// instead, ignoring SIGINT so the harness's own signal death (GOAL E6:
+/// 130) is what surfaces — never cube-sandbox's. [backend] names the kernel
+/// backend executable (the preflight-resolved ABSOLUTE path in production);
+/// [spawnLogPath] optionally receives one JSON spawn record per launch
+/// (issue #81, `CUBE_SANDBOX_SPAWN_LOG`). [environment] IS the full child
+/// environment (issue #214 default-deny): the spawn shapes pass it with
+/// includeParentEnvironment: false, the exec shape builds the envp from it.
+/// A null [environment] keeps the legacy inherit-only seam (tests).
 Future<int> launchConfined({
   required String profilePath,
   required List<String> command,
@@ -91,12 +130,10 @@ Future<int> launchConfined({
     // Dart buffers stderr — the banner must be OUT before this process
     // becomes sandbox-exec, or it dies with the replaced image (#113).
     await io.stderr.flush();
-    if (environment != null && environment.isNotEmpty) {
-      _setenvAll(environment);
-    }
     _logSpawn(spawnLogPath, backend, profilePath, command, false);
-    final errno = _execBackend(backend, profilePath, command);
-    // execvp returned => the image was never replaced; nothing ran.
+    final envp = _envpFrom(environment);
+    final errno = _execBackend(backend, profilePath, command, envp);
+    // execve returned => the image was never replaced; nothing ran.
     onFailClosed?.call('exec failed: $errno (fail closed; nothing ran)');
     return 126;
   }
@@ -106,9 +143,11 @@ Future<int> launchConfined({
       backend,
       ['-f', profilePath, ...command],
       mode: io.ProcessStartMode.inheritStdio,
-      environment: environment == null || environment.isEmpty
-          ? null
-          : environment,
+      // Issue #214 invariant 6: a supplied environment map IS the child
+      // environ — includeParentEnvironment: false, so no inherited launcher
+      // key survives (default-deny). A null map keeps the inherit-only seam.
+      environment: environment,
+      includeParentEnvironment: environment == null,
     );
   } on io.ProcessException catch (e) {
     onFailClosed?.call(
@@ -133,65 +172,77 @@ Future<int> launchConfined({
   }
 }
 
-/// Overlays [env] onto THIS process's environ via setenv(2) (issue #204):
-/// the exec shape's execvp then inherits the caller's environ WITH the
-/// overlay — identical child-env semantics as the spawn shapes. Keys and
-/// values are pre-validated (services.yaml parser), so setenv failures
-/// are impossible in practice; a failure is ignored (best-effort, like
-/// the spawn-log).
-void _setenvAll(Map<String, String> env) {
-  final dylib = ffi.DynamicLibrary.process();
-  final setenv = dylib
-      .lookupFunction<
-        ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Int32),
-        int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, int)
-      >('setenv');
-  for (final e in env.entries) {
-    final k = e.key.toNativeUtf8();
-    final v = e.value.toNativeUtf8();
-    setenv(k, v, 1);
-    malloc.free(k);
-    malloc.free(v);
-  }
+/// The envp list for execve from [environment]: the `KEY=VALUE` entries of
+/// the map, or the caller's own environ when the map is null (the legacy
+/// inherit-only test seam — production always supplies the full map).
+List<String> _envpFrom(Map<String, String>? environment) {
+  final env = environment ?? io.Platform.environment;
+  return [for (final e in env.entries) '${e.key}=${e.value}'];
 }
 
-/// execvp(2) the backend in THIS process (issue #113):
-/// `sandbox-exec -f <profile> <command…>`. execvp PATH-searches the bare
-/// backend name exactly like the spawn shapes' `Process.start`, and
-/// passes the caller's own environ untouched (POSIX: execvp == execve
-/// with environ). Returns the errno if — and only if — the exec failed;
-/// on success it NEVER returns.
-int _execBackend(String backend, String profilePath, List<String> command) {
+/// execve(2) the backend in THIS process (issue #214 AC13):
+/// `sandbox-exec -f <profile> <command...>` with an EXPLICIT envp.
+/// execve does NO PATH search — [backend] must be the ABSOLUTE path
+/// preflight resolved. The child environ IS [envp] (no residue by
+/// construction). Returns the errno
+/// if — and only if — the exec failed; on success it NEVER returns.
+int _execBackend(
+  String backend,
+  String profilePath,
+  List<String> command,
+  List<String> envp,
+) {
   final dylib = ffi.DynamicLibrary.process();
-  final execvp = dylib
+  final execve = dylib
       .lookupFunction<
-        ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Pointer<Utf8>>),
-        int Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Pointer<Utf8>>)
-      >('execvp');
+        ffi.Int32 Function(
+          ffi.Pointer<Utf8>,
+          ffi.Pointer<ffi.Pointer<Utf8>>,
+          ffi.Pointer<ffi.Pointer<Utf8>>,
+        ),
+        int Function(
+          ffi.Pointer<Utf8>,
+          ffi.Pointer<ffi.Pointer<Utf8>>,
+          ffi.Pointer<ffi.Pointer<Utf8>>,
+        )
+      >('execve');
 
   // argv[0] is the image's own name by exec convention; the test seam
   // may point [backend] at an arbitrary path while argv[0] stays the
   // production name — mirroring Process.start's argv, minus the path.
   final args = ['sandbox-exec', '-f', profilePath, ...command];
   final argv = calloc<ffi.Pointer<Utf8>>(args.length + 1);
-  final owned = <ffi.Pointer<Utf8>>[];
+  final ownedArgv = <ffi.Pointer<Utf8>>[];
   for (var i = 0; i < args.length; i++) {
     final s = args[i].toNativeUtf8();
-    owned.add(s);
+    ownedArgv.add(s);
     argv[i] = s;
   }
   argv[args.length] = ffi.nullptr;
 
+  final envArgv = calloc<ffi.Pointer<Utf8>>(envp.length + 1);
+  final ownedEnvp = <ffi.Pointer<Utf8>>[];
+  for (var i = 0; i < envp.length; i++) {
+    final s = envp[i].toNativeUtf8();
+    ownedEnvp.add(s);
+    envArgv[i] = s;
+  }
+  envArgv[envp.length] = ffi.nullptr;
+
   final exePath = backend.toNativeUtf8();
-  execvp(exePath, argv);
-  // Only a failed exec ever reaches this line (execvp returns -1; the
+  execve(exePath, argv, envArgv);
+  // Only a failed exec ever reaches this line (execve returns -1; the
   // reason is in errno) — free what we built, then fail closed.
   final errno = _errno(dylib);
   malloc.free(exePath);
-  for (final s in owned) {
+  for (final s in ownedArgv) {
+    malloc.free(s);
+  }
+  for (final s in ownedEnvp) {
     malloc.free(s);
   }
   calloc.free(argv);
+  calloc.free(envArgv);
   return errno;
 }
 

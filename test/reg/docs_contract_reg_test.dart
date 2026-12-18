@@ -305,4 +305,138 @@ void main() {
       expect(text, contains(t), reason: 'AC9 token missing: $t');
     }
   });
+
+  // --- Issue #214: default-deny env forwarding is documented on EVERY
+  // surface (AC10/UT-5/REG-2). No surface may keep describing env as
+  // inherited; the exec shape is execve-with-envp, not setenv+execvp.
+
+  test(
+    'AGENTS.md generator documents env/, --use-env, default-deny (UT-5)',
+    () {
+      final text = generateAgentsMd();
+      for (final t in [
+        'env/',
+        '--use-env',
+        'default-deny',
+        'pass:',
+        'inject:',
+      ]) {
+        expect(text, contains(t), reason: 'AC10 token missing: $t');
+      }
+    },
+  );
+
+  test('_usage mentions --use-env (cli.dart source pin)', () {
+    final cli = read('lib/src/cli.dart');
+    expect(
+      cli,
+      contains('--use-env'),
+      reason: 'the _usage text must document --use-env (AC10)',
+    );
+  });
+
+  test('README documents default-deny env: pass/inject and --use-env', () {
+    final readme = read('README.md');
+    expect(readme, contains('--use-env'));
+    expect(readme, contains('pass:'));
+    expect(readme, contains('inject:'));
+    expect(
+      readme,
+      contains('~/.cube-sandbox/env'),
+      reason: 'env/ dir documented',
+    );
+  });
+
+  test('docs/config.md documents the env section and the execve shape', () {
+    final config = read('docs/config.md');
+    expect(config, contains('--use-env'));
+    expect(config, contains('pass:'));
+    expect(config, contains('inject:'));
+    expect(
+      config,
+      contains('execve'),
+      reason: 'config.md :294-296 must describe execve-with-envp, not setenv',
+    );
+    expect(
+      config,
+      isNot(contains('setenv')),
+      reason: 'the setenv-before-execvp wording is retired (#214 AC13)',
+    );
+  });
+
+  test('agent skill covers env files and --use-env', () {
+    final skill = read('skills/cube-sandbox-config/SKILL.md');
+    expect(skill, contains('--use-env'));
+    expect(skill, contains('env/'));
+  });
+
+  test('no surface keeps describing the child env as inherited (AC10)', () {
+    // GOAL.md :105 ("the child's env is inherited, never logged") and
+    // :212 ("provider keys arrive via inherited env") are retired.
+    expect(read('GOAL.md'), isNot(contains('env is inherited')));
+    expect(read('GOAL.md'), isNot(contains('inherited env')));
+    expect(read('README.md'), isNot(contains('inherited env')));
+    expect(read('docs/config.md'), isNot(contains('inherited env')));
+  });
+
+  // --- Issue #214 audit gaps: the R11 limits are stated on EVERY operator
+  // surface, and no surface keeps the over-promising wording (R11: do not use
+  // "impossible", "invisible", "can never" — state limits). Limits, not
+  // promises. Whitespace is normalized so a line-wrapped phrase still pins.
+
+  /// The five operator surfaces that must carry the R11 limits and drop the
+  /// over-promising words: README, docs/config.md, GOAL.md, the agent skill,
+  /// and the generated AGENTS.md manual.
+  Map<String, String> r11Surfaces() => {
+    'README.md': read('README.md'),
+    'docs/config.md': read('docs/config.md'),
+    'GOAL.md': read('GOAL.md'),
+    'SKILL.md': read('skills/cube-sandbox-config/SKILL.md'),
+    'agents_md.dart': generateAgentsMd(),
+  };
+
+  String collapse(String s) => s.replaceAll(RegExp(r'\s+'), ' ');
+
+  test('R11 limits stated on every surface: same-user env read, inject '
+      'plain text, project-profile secret warning', () {
+    for (final entry in r11Surfaces().entries) {
+      final text = collapse(entry.value);
+      expect(
+        text,
+        contains('non-platform processes of the same user'),
+        reason: '${entry.key} must state the same-user env-read limit (R11)',
+      );
+      expect(
+        text,
+        contains('plain text on disk'),
+        reason:
+            '${entry.key} must state that inject: values are plain text on '
+            'disk (R11)',
+      );
+      expect(
+        text,
+        contains('must NOT be in a project profile'),
+        reason:
+            '${entry.key} must carry the project-profile secret warning '
+            '(R11)',
+      );
+    }
+  });
+
+  test('R11 forbidden wording: no operator surface promises with '
+      'impossible / invisible / can never', () {
+    const banned = ['impossible', 'invisible', 'can never'];
+    for (final entry in r11Surfaces().entries) {
+      final lower = collapse(entry.value).toLowerCase();
+      for (final word in banned) {
+        expect(
+          lower,
+          isNot(contains(word)),
+          reason:
+              '${entry.key} must not use the over-promising word "$word" '
+              '(R11: state limits, not promises)',
+        );
+      }
+    }
+  });
 }

@@ -15,6 +15,8 @@ import 'dart:io' as io;
 import 'package:yaml/yaml.dart';
 
 import 'exceptions.dart';
+import 'manifest_schema.dart';
+import 'open_once.dart';
 import 'paths.dart';
 import 'service_grants.dart';
 
@@ -85,10 +87,10 @@ FolderGroupsDoc parseFolderGroups(
 }) {
   final doc = _loadDocument(text, path);
   _checkTopKeys(doc, path);
-  if (doc['apiVersion'] != 'cube-sandbox/v1') {
+  if (doc[kApiVersionKey] != kManifestApiVersion) {
     throw ConfigException(
-      '$path: apiVersion: must be "cube-sandbox/v1", '
-      'got ${renderValue(doc['apiVersion'])}',
+      '$path: $kApiVersionKey: must be "$kManifestApiVersion", '
+      'got ${renderValue(doc[kApiVersionKey])}',
     );
   }
 
@@ -127,7 +129,7 @@ YamlMap _loadDocument(String text, String path) {
   }
   if (doc == null) {
     throw ConfigException(
-      '$path: empty document (apiVersion: cube-sandbox/v1 required)',
+      '$path: empty document ($kApiVersionKey: $kManifestApiVersion required)',
     );
   }
   if (doc is! YamlMap) {
@@ -139,10 +141,10 @@ YamlMap _loadDocument(String text, String path) {
 /// Top level allows only apiVersion + groups, at ANY position.
 void _checkTopKeys(YamlMap doc, String path) {
   for (final key in doc.keys) {
-    if (key is! String || (key != 'apiVersion' && key != 'groups')) {
+    if (key is! String || (key != kApiVersionKey && key != 'groups')) {
       throw ConfigException(
         '$path.${_keyName(key)}: unknown key '
-        '(allowed: [apiVersion, groups])',
+        '(allowed: [$kApiVersionKey, groups])',
       );
     }
   }
@@ -208,7 +210,7 @@ FolderGroupsDoc? loadFolderGroups({required String home}) {
   final path = expandTilde(kFolderGroupsPath, home);
   final file = io.File(path);
   if (!file.existsSync()) return null;
-  return parseFolderGroups(file.readAsStringSync(), path: path, home: home);
+  return parseFolderGroups(openOnceText(path).text, path: path, home: home);
 }
 
 /// Parses the `--folders` value tokens: comma lists, occurrences

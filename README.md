@@ -40,6 +40,20 @@ cube-sandbox clean                      # wipe <cwd>/.cube-sandbox/cache (run be
 - **Writes deny-by-default** — allowed only for: the project dir, the
   harness state root, `realpath($TMPDIR)`, `CUBE_SANDBOX_EXTRA_WRITE`
   and folder groups (`--folders`) write grants, `/dev/null`, `/dev/fd`.
+- **Dot-dir carve-out (issue #214 AC14)** — the project dir is rw, but
+  `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
+  read-DENIED by path: the deny rules ride LAST (Seatbelt is
+  last-match-wins) on both the as-typed path and its realpath, in both
+  macOS spellings — the carve-out holds even under a broad parent grant
+  (`extraWrite: ~`), a same-length grant or a deeper grant
+  (`~/.cube-sandbox/env`), and a symlink swap is denied too. These are
+  PATH-based denies: under the path model no `extraRead`, HOME read grant
+  or rw grant exposes the dot-dir (the env files are read host-side
+  before staging, so the child needs no dot-dir reads) — but a hardlink
+  alias or an ancestor rename can route around a path-based deny; that is
+  a documented limit, not a closed channel (docs/config.md, "Dot-dir
+  carve-out limits"). The launcher stages the cache on the
+  HOST, outside the boundary.
 - **Reads of user data denied** — curated deny roots (`/Users`,
   `/private/var`, `/Volumes`, `/Network`, `/home`, `/net`, BOTH macOS
   spellings) with metadata re-allows so path resolution lives; system
@@ -119,16 +133,23 @@ widened) — parsed by the same parser as user files.
 Every launch re-resolves the manifest and re-emits the profile; staged
 files are content-addressed (`key10` = first 10 hex of md5 of the profile
 text), so **any change to the resolved configuration ⇒ a different key10 ⇒
-the next launch runs the current configuration** — a stale `.sb` can never
-be picked when the source that produced it changed.
+the next launch runs the current configuration** — a stale `.sb` is not
+picked when the source that produced it changed (the key is the profile
+text's own md5).
 
 **What the key sees (rebuilds) vs never sees (no rebuild):** key10 is a
 pure function of the emitted profile — the manifest spec fields, the
 `--use-*` service flags (built-in and `services.yaml` selections), the
 `CUBE_SANDBOX_EXTRA_READ` / `_WRITE` env
 knobs, the selected folder groups (names + their resolved entries), and
-`realpath($TMPDIR)`. services.yaml `env:` values never enter the profile
-text (and never the `.src` stamp) — they ride the launch, not the key.
+`realpath($TMPDIR)`. Env VALUES never enter the profile text — `key10`
+is independent of env: env rides the launch, not the key. The `.src`
+stamp is different: its env component records the pass/inject KEY names
+(with their winning HOST names) and the selected env-set names + file
+paths — names, never values — so an env selection change is
+provenance-visible even under a fixed key. Alternating `--use-env` sets
+flips the `.src` stamp on every launch (accepted churn, like alternating
+`--folders`/`--use-*`; the `.sb` itself never changes).
 Per-launch volatile argv — `--session`
 uuids, `-e` extension args, anything after the profile name — rides the
 harness's argv verbatim and **never changes the key**: identical config +
@@ -168,8 +189,7 @@ Services GRANT FOLDERS; they never forbid commands — a confined `gh` or
 
 Unknown `--use-x` fails closed listing the catalog. **Never grantable**:
 `~/.ssh`, `~/.gnupg`, `~/Library/Keychains` — rejected from every
-declarative source (impossible-by-construction, asserted by REG
-byte-scans). The operator escape hatches are the human-typed
+declarative source (asserted by REG byte-scans). The operator escape hatches are the human-typed
 `CUBE_SANDBOX_EXTRA_READ` env knob and a blocklisted folder-group
 `read:` — both honored, never silent (loud ⚠ banner).
 
@@ -187,7 +207,7 @@ services:
     description: rw scratch for data jobs
     read: [~/shared/notes]        # ro grants
     write: [~/work/scratch]       # rw grants
-    env:                          # injected into the confined command
+    env:                          # inject-only overlay for the child
       SCRATCH_HOST: localhost
 ```
 
@@ -198,7 +218,9 @@ cube-sandbox launch --use-scratch pi      # use it
 
 Strict schema (unknown key, bad name, unsafe path, non-scalar env value
 ⇒ exit 2 naming the file AND line); names match `[a-z0-9][a-z0-9-]*`;
-env names match `[A-Za-z_][A-Za-z0-9_]*` with scalar values. **The
+env names match `[A-Za-z_][A-Za-z0-9_]*` with scalar values (a service
+`env:` is inject-only — it adds literals, it never forwards host
+variables; see Env forwarding below). **The
 built-in catalog wins on name collision** — an entry named `github` is
 ignored. Custom and built-in flags union (grants stay additive-only),
 ride the same merge stage (manifest → services → folder groups → env
@@ -221,6 +243,13 @@ with the remote's auth error (the desired failure mode, E11). **ssh**
 remotes deliberately fail: `~/.ssh` is ungrantable (E10 — key material
 stays out of every profile by construction), so a confined
 `git@github.com:…` remote is a loud auth failure, never a silent grant.
+
+**Known limit (issue #214 AC14/EC12)**: a confined git operation that
+changes TRACKED files under `<proj>/.cube-sandbox/` (e.g. a checkout
+rewriting a tracked dot-dir file) fails with EPERM — the path-based
+dot-dir deny wins over the run's grants — and nested cube-sandbox staging (a launcher run
+from inside a confined sandbox) fails with EPERM as well. The operator
+does such operations on the host, never inside the profile.
 
 ## Folder groups (`--folders`)
 
@@ -258,6 +287,119 @@ names the selected groups). Blocklist per direction: a `write:` touching
 `~/.ssh` / `~/.gnupg` / `~/Library/Keychains` is rejected (exit 2); a
 `read:` hit is honored, never silent — a loud ⚠ banner warning prints on
 every launch. Available on `launch` / `show` / `sbpl` / `probe`.
+
+## Env forwarding (default-deny, issue #214)
+
+The confined child's environment is default-deny: it receives ONLY the
+pinned base set present on the host (`PATH`, `HOME`, `TMPDIR`, `PWD`,
+`USER`, `LOGNAME`, `SHELL`, `LANG`/`LC_*`, `TZ`, `TERM`, `COLORTERM`,
+`TERMINFO`, `TERMINFO_DIRS` — an absent base key is omitted, never
+synthesized), the explicitly passed variables, and config-declared
+injects — every other launcher variable is not forwarded, and no flag
+re-enables full inheritance.
+
+`pass:` maps `SANDBOX_NAME: HOST_NAME` (rename or identity; shorthand
+`pass: [FOO]` accepted); `inject:` sets literal values. A HOST variable
+absent on the host means the sandbox name does not exist in the child —
+never an empty string. `inject:` may set `TZ`/`TERM`/`COLORTERM`/`LANG`/
+`LC_*` (replacing the host value); other base keys are rejected (exit 2).
+
+```yaml
+spec:
+  env:
+    pass:                      # SANDBOX_NAME: HOST_NAME
+      API_KEY: ANTHROPIC_API_KEY
+    inject:                    # NAME: literal value
+      SCRATCH_HOST: localhost
+```
+
+Reusable env sets live in `~/.cube-sandbox/env/` — one file = one set,
+the set name is the file stem — selected with `--use-env` (repeatable,
+comma-separated set names or `.yaml` paths). Trust (issue #214
+invariant 7): the USER DOT-DIR is trusted for `pass:` — a bare set name
+(and any `user` manifest) is honored when its OPENED realpath lies
+inside `~/.cube-sandbox`, EVEN under a broad write grant, because the
+AC14 SBPL dot-dir denies are path-based and ride last under broad grants
+(kernel-pinned by the e2e suite) — and the same rules deny READS, so
+`extraRead` and HOME grants do not expose the env files to the confined
+child (hardlink-alias / ancestor-rename limits aside, docs/config.md);
+the dot-dir is NOT grant-checked like PATH items, and a realpath that
+escapes the dot-dir (a symlink out) is still refused (exit 2). A path
+item may carry `pass:` only OUTSIDE every write grant, and a project
+profile may NOT carry `pass:` at all — its keys arrive ONLY via
+`--use-env`):
+
+```yaml
+# ~/.cube-sandbox/env/anthropic.yaml
+apiVersion: cube-sandbox/v1
+pass:
+  API_KEY: ANTHROPIC_API_KEY   # SANDBOX_NAME: HOST_NAME
+inject:
+  SCRATCH_HOST: localhost      # NAME: literal value
+```
+
+```sh
+cube-sandbox launch --use-env anthropic pi   # child: base set + API_KEY + SCRATCH_HOST
+```
+
+Collision chain for one sandbox name (earliest wins, sorted set-name
+order — argument order never matters): `--use-env` > `services.yaml` >
+manifest; the winner is FINAL (an absent host variable means the name
+does not exist, no fall-back). Env names and values never enter the
+profile text or `key10`, and all three launch shapes produce the
+identical child environment.
+
+**Recommended operator workflow (issue #214)**: scrub secret-shaped
+values OUT of the ambient/user environment yourself — the child env is
+never inherited, so secrets left there are dead weight. Declare the
+values sandboxed programs need ONLY in the env files cube-sandbox
+explicitly uses (`~/.cube-sandbox/env/*.yaml`, selected with `--use-env`
+by name or path) or in a manifest `spec.env`. Secrets that must come
+from env files use `inject:` literals; keep `pass:` for host variables
+the operator intentionally leaves in place. When the ambient env is
+clean of secret-shaped names, the migration warning does not print (it
+fires only when a launch drops secret-shaped names).
+
+**Known limit (`--wait`, issue #214)**: the blocking `--wait` shape keeps
+the launcher RESIDENT for the whole run, and that launcher environ must
+carry the host variables the `pass:` mechanism resolves. The `probe` verb
+keeps the launcher resident too while its diagnostic children run, so the
+same limit applies there. On hosts where
+`sysctl(KERN_PROCARGS2)` returns the environ of a non-platform ancestor,
+the confined child can read that resident launcher environ — i.e. the host
+variables it passes. The default shapes leave nothing resident to read:
+headless launch is gone at spawn, and from a terminal the exec shape
+replaces the launcher image. A clean launcher env mitigates this limit —
+nothing secret-shaped remains resident to read — but if the ambient env
+is NOT clean, still avoid `--wait` for an untrusted harness; the child's
+OWN environment is default-deny on every shape.
+
+**Known limits (issue #214, stated as limits — not promises)**:
+
+- **Same-user env read** — the kernel boundary does not isolate process
+  environ between same-user processes: a confined child can read the
+  environment of other non-platform processes of the same user
+  (`sysctl(KERN_PROCARGS2)`; kernel-pinned between two confined children
+  by E2E-13c — a resident `--wait` launcher is one such target; platform
+  processes like launchd refuse the read). A clean ambient env mitigates
+  this; for an untrusted harness still launch without `--wait`.
+- **`inject:` values are plain text on disk** — an `inject:` literal
+  lives as text in the env file or manifest. The dot-dir carve-out keeps
+  the CONFINED child away from the user dot-dir, but anything that can
+  read that file on the HOST reads the literal too.
+- **Secrets must NOT be in a project profile** — a project profile is
+  untrusted (no `pass:`, no `agentRootEnv`) and the project dir is rw:
+  the confined child can read project files, and the trust refusal stops
+  `pass:`/`agentRootEnv` escalation, not readability. Project keys arrive
+  ONLY via `--use-env`.
+
+**`agentRootEnv` trust (issue #214 AC11)**: the variable is auto-passed
+ONLY from trusted sources — built-in presets, user dot-dir files, inline
+`--yaml` and TTY stdin. From a project profile, piped stdin, or a
+`--file` lying under a write grant it is IGNORED (the state root stays
+the manifest `agentRoot`) and launch prints ONE names-only stderr note.
+The name is RESERVED: no `pass:`/`inject:` entry from any source may
+target it (exit 2).
 
 ## Env knobs
 
