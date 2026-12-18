@@ -6,12 +6,16 @@ import 'package:test/test.dart';
 /// text. The profile denies in-sandbox writes AND reads to
 /// `~/.cube-sandbox` and `<proj>/.cube-sandbox` on BOTH the as-typed path
 /// AND its realpath, each in `/` and `/private` spellings
-/// (bothSpellingsOf), deduped — the write-denies protect the trusted user
-/// dot-dir under a BROAD parent grant (`extraWrite: ~`), a SAME-LENGTH
-/// grant (`~/.cube-sandbox`) and DEEPER grants (`~/.cube-sandbox/env`);
-/// the read-denies close the secret-dot-dir READ leak: `extraRead:
-/// ~/.cube-sandbox`, `extraWrite: ~` (rw grants read too) or any HOME read
-/// grant must NOT expose the env dot-dir to the confined child.
+/// (bothSpellingsOf), deduped — for any dot-dir path NOT covered by a
+/// declared grant. Owner ruling: a declared grant (extraRead/extraWrite/
+/// extraWritePrefix — manifest, `--use-*`, folders, env knobs) that
+/// covers a dot-dir path (equals it or is its ancestor) SUPPRESSES that
+/// path's denies; a deeper-only grant (`~/.cube-sandbox/env`) does not
+/// cover the parent.
+/// The read-denies close the secret-dot-dir READ leak for uncovered
+/// dot-dirs: `extraRead`, `extraWrite: ~` (rw grants read too) or any
+/// HOME read grant must NOT expose an UNCOVERED env dot-dir to the
+/// confined child.
 ///
 /// Emitter ordering is load-bearing: Seatbelt is last-match-wins and
 /// `_sortKey` sorts by ascending path length — a same-length or longer

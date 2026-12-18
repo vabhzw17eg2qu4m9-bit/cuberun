@@ -306,10 +306,16 @@ confined child can read project files (the trust refusal stops
 - `<project>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
   read-denied under confinement (issue #214 AC14): the deny rules ride
   last (last-match-wins), on the as-typed path AND its realpath, in both
-  macOS spellings — the path-based carve-out holds under a broad `~`
+  macOS spellings. Owner ruling: a declared grant that covers a dot-dir
+  path (equals it or is its ancestor — manifest, any `--use-*` service,
+  folder group, env knob) SUPPRESSES that path's denies: what the
+  permissions say is what holds, no exceptions. A deeper-only grant
+  (`~/.cube-sandbox/env`) does not cover the parent — the parent deny
+  stays, and a symlink dot-dir swap is denied too. For an uncovered
+  dot-dir the path-based carve-out holds under a broad `~`
   write grant, `extraRead` and HOME read grants (the confined child does
   not read the env dot-dir; env files are read host-side before
-  staging), and a symlink dot-dir swap is denied too. The denies are
+  staging). The denies are
   PATH-based: a hardlink alias or an ancestor rename can route around
   them (a documented limit). A confined git
   operation that changes TRACKED files under the project dot-dir, or

@@ -54,12 +54,18 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    A broken manifest must be caught by you, not at launch time.
 5. **Grants come from the user's request.** Add only the folders the
    user asked for; report exactly what you widened.
-6. **The dot-dir is off-limits in-sandbox.** `<proj>/.cube-sandbox` and
-   `~/.cube-sandbox` are write- AND read-denied by path under
-   confinement (issue #214 AC14 — last-match-wins path-based denies, even
-   under a broad `~` write grant; `extraRead` or a HOME read grant does
-   not expose the env dot-dir, though a hardlink alias or ancestor rename
-   can route around a path-based deny — a documented limit). A confined
+6. **The dot-dir is off-limits in-sandbox — unless a grant covers it.**
+   `<proj>/.cube-sandbox` and `~/.cube-sandbox` are write- AND
+   read-denied by path under
+   confinement (issue #214 AC14 — last-match-wins path-based denies); a
+   declared grant that covers the dot-dir (equals or ancestors it —
+   manifest, `--use-*`, folders, env knob) SUPPRESSES the denies for that
+   path (owner ruling: what the permissions say is what holds); a
+   deeper-only grant does not cover the parent.
+   `extraRead` or a HOME read grant does
+   not expose an uncovered env dot-dir, though a hardlink alias or
+   ancestor rename can route around a path-based deny — a documented
+   limit). A confined
    git operation that
    changes TRACKED files under `<proj>/.cube-sandbox/`, or nested
    cube-sandbox staging, fails with EPERM by design — do such operations

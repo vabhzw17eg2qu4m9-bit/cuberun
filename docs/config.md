@@ -195,11 +195,16 @@ facts at launch:
 - **Dot-dir carve-out (issue #214 AC14)** — `<proj>/.cube-sandbox` and
   `~/.cube-sandbox` are write- AND read-denied by path: the deny
   rules are emitted LAST (Seatbelt is last-match-wins) on the as-typed
-  path AND its realpath, in both macOS spellings, deduped — so the
-  carve-out survives a broad parent grant (`extraWrite: ~`), a
-  same-length grant and a deeper grant (`~/.cube-sandbox/env`); a
+  path AND its realpath, in both macOS spellings, deduped. **Owner
+  ruling: a declared grant (manifest `extraRead`/`extraWrite`/
+  `extraWritePrefix`, any `--use-*` service, folder group, env knob)
+  that COVERS a dot-dir path — equals it or is its ancestor —
+  SUPPRESSES that path's carve-out denies: what the permissions say is
+  what holds, no exceptions.** A deeper-only grant (`~/.cube-sandbox/env`)
+  does NOT cover the parent — the parent deny stays; a
   symlink dot-dir swap is denied too, and a MISSING dot-dir still gets
-  the as-typed rule (the child cannot create it). Under the path model these
+  the as-typed rule (the child cannot create it). For an UNCOVERED
+  dot-dir these
   denies defeat `extraRead`, HOME read grants and rw grants (the env files
   are read host-side before staging, so the child needs no dot-dir reads) —
   but they are PATH-based: a hardlink alias or an ancestor rename routes
@@ -487,12 +492,13 @@ file / bad stem → exit 2 naming the argument. `launch`/`show`/`sbpl`/
 Trust boundary: `inject:` is allowed from any source. The USER
 DOT-DIR is trusted for `pass:` (issue #214 invariant 7 alignment): a
 bare `~/.cube-sandbox/env/<name>.yaml` set or a `user` manifest is
-honored when its OPENED realpath lies inside `~/.cube-sandbox` — EVEN
-under a broad write grant, because the AC14 SBPL dot-dir denies are
-path-based and ride last under broad grants (kernel-pinned by the e2e
-suite), and the same rules deny READS, so `extraRead` and HOME grants do
-not expose the env files to the confined child (hardlink-alias /
-ancestor-rename limits aside — "Dot-dir carve-out limits"); the
+honored when its OPENED realpath lies inside `~/.cube-sandbox` —
+the honoring itself is host-side and unaffected by sandbox denies; the
+AC14 SBPL dot-dir denies keep the confined child away from the env files
+under a broad write grant ONLY while no declared grant covers the
+dot-dir (owner ruling: a covering grant suppresses the denies and
+exposes it to the child — kernel-pinned by the e2e
+suite); the
 dot-dir is NOT grant-checked like PATH items, and a realpath that escapes
 the dot-dir (a symlink out) is refused (exit 2 naming the file). A `pass:` from a PATH item is
 honored ONLY outside every write grant of the run (checked on the
@@ -565,8 +571,9 @@ processes' environ, not about the child's own env.
 
 - `inject:` values are plain text on disk: an `inject:` literal lives as
   text in the env file or manifest. The dot-dir carve-out keeps the
-  confined child away from the user dot-dir, but anything that can read
-  that file on the HOST reads the literal too.
+  confined child away from the user dot-dir unless a declared grant
+  covers the dot-dir (owner ruling: covered path denies are suppressed),
+  and anything that can read that file on the HOST reads the literal too.
 - Secrets must NOT be in a project profile: a project profile is
   untrusted (no `pass:`, no `agentRootEnv`) and the project dir is rw —
   the confined child can read project files. The trust refusal stops

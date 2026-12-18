@@ -17,7 +17,9 @@
 ///   dirs stay readable by design. The dot-dir read-denies (issue #214
 ///   AC14) ride LAST: `~/.cube-sandbox` and `<proj>/.cube-sandbox` are
 ///   read-denied by path, so no extraRead/HOME/rw grant exposes
-///   the secret env dot-dir to the confined child.
+///   the secret env dot-dir to the confined child — UNLESS a declared
+///   grant covers the dot-dir path (owner ruling: covering grants
+///   suppress the denies; see _dotDirDenyPaths).
 /// - rules sorted by (path length, verb, kind, path) within each section,
 ///   writes section first — last-match-wins means more specific paths win.
 /// - key10 = first 10 hex of md5(text): identical facts => identical text
