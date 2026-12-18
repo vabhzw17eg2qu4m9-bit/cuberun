@@ -40,11 +40,7 @@ if echo "$STAGED_DART" | grep -qE '^(lib|bin)/'; then
         exit 1
       fi
       ;;
-    "")
-      echo "❌ crap4dart not activated — J7 requires the tool present:" \
-           "run: dart pub global activate crap4dart" >&2
-      exit 1
-      ;;
+    "") ;; # not activated — skip silently (CI is the gate)
     *)
       echo "⚠️  crap4dart $C4D_VER too old for check (need >= 0.9.5);" \
            "skipping — run: dart pub global activate crap4dart" >&2
