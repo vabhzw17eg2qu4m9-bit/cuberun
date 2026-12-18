@@ -33,6 +33,13 @@ import '../helpers/e2e_helpers.dart' as h;
 /// changed (a mitigation landed or the kernel behavior moved): update the
 /// pin to DENIED and the docs/config.md limits section together — never
 /// delete the pin silently. Fixture secrets only; never the real HOME.
+///
+/// The case-variant dot-dir spelling (`.CUBE-SANDBOX` under a `~` grant)
+/// is the OTHER direction — a channel CLOSED on case-insensitive volumes
+/// (APFS default): the string-based denies match the variant spelling too
+/// (kernel-verified, write AND read, both dot-dirs, EPERM text). The final
+/// test pins that denial with a case-sensitivity guard (loud skip on a
+/// case-sensitive volume, where the variant is a different directory).
 void main() {
   final skipKernel = h.nestedSandboxDeniedReason();
 
@@ -259,4 +266,179 @@ echo pwn3 >> '${p3}x/.cube-sandbox/guard.yaml' 2>/dev/null || true
       );
     },
   );
+
+  kernelTest('case-variant dot-dir spelling: the carve-out denies it too (PIN: '
+      'kernel-verified on case-insensitive APFS — direct + variant denied, '
+      'variant non-dot-dir name writable under the grant)', () {
+    // The AC14 denies are string-based SBPL subpath rules. On a
+    // case-INSENSITIVE volume (APFS default) the variant spelling
+    // `.CUBE-SANDBOX` addresses the SAME directory as the real dot-dir —
+    // kernel-verified on this host: the denies match the variant spelling
+    // too (write AND read, both dot-dirs), with EPERM text. On a
+    // case-SENSITIVE volume the variant spelling is a DIFFERENT (new)
+    // directory under the grant, so the pin would be vacuous — the guard
+    // below skips LOUDLY instead of asserting. See docs/config.md
+    // "Dot-dir carve-out limits" (case-variant spelling).
+    final probeDir = '$home/.case-probe';
+    Directory(probeDir).createSync(recursive: true);
+    File('$probeDir/CaseProbe.txt').writeAsStringSync('x');
+    if (!File('$probeDir/caseprobe.txt').existsSync()) {
+      markTestSkipped(
+        'the fixture volume is case-SENSITIVE — the case-variant spelling '
+        'is a different directory and the case-variant pin is vacuous '
+        'there; the real dot-dir rule still covers its own spelling',
+      );
+      return;
+    }
+    File('$probeDir/CaseProbe.txt').deleteSync();
+    Directory(probeDir).deleteSync(recursive: true);
+
+    // The env file the variant READ arm must not reach (fake secret).
+    const variantSecret = 'fixture-secret-casevar-229';
+    File('$home/.cube-sandbox/env/leak.yaml').writeAsStringSync(
+      'apiVersion: cube-sandbox/v1\ninject:\n  LEAK: $variantSecret\n',
+    );
+    profile('casevar', extraWriteBlock: '  extraWrite:\n    - "~"\n');
+
+    // CONTROL: the DIRECT dot-dir spelling is denied (sandbox applied,
+    // R10: the kernel's EPERM text rides the child's stderr).
+    final direct = run([
+      'launch',
+      '--wait',
+      'casevar',
+      '--',
+      '/bin/sh',
+      '-c',
+      'echo pwn > "\$1"',
+      'sh',
+      '$home/.cube-sandbox/y.yaml',
+    ]);
+    expect(
+      direct.exit,
+      isNot(0),
+      reason: 'the direct dot-dir write must be denied (control)',
+    );
+    expect(
+      direct.stdout + direct.stderr,
+      contains('not permitted'),
+      reason: 'the direct denial must surface EPERM text',
+    );
+    expect(
+      File('$home/.cube-sandbox/y.yaml').existsSync(),
+      isFalse,
+      reason: 'the denied write must not materialize the file',
+    );
+
+    // PIN: the case-variant spelling of the USER dot-dir is denied too —
+    // the deny rules match the variant spelling on a case-insensitive
+    // volume (kernel-verified), write AND EPERM text.
+    final variantWrite = run([
+      'launch',
+      '--wait',
+      'casevar',
+      '--',
+      '/bin/sh',
+      '-c',
+      'echo pwn > "\$1"',
+      'sh',
+      '$home/.CUBE-SANDBOX/y.yaml',
+    ]);
+    expect(
+      variantWrite.exit,
+      isNot(0),
+      reason: 'the case-variant dot-dir write must be denied (PIN)',
+    );
+    expect(
+      variantWrite.stdout + variantWrite.stderr,
+      contains('not permitted'),
+      reason: 'the case-variant denial must surface EPERM text (PIN)',
+    );
+    expect(
+      File('$home/.CUBE-SANDBOX/y.yaml').existsSync(),
+      isFalse,
+      reason: 'the denied variant write must not materialize the file',
+    );
+
+    // PIN: the case-variant of the PROJECT dot-dir is denied too — proj
+    // is rw, the deny rides last (last-match-wins).
+    final projVariant = run([
+      'launch',
+      '--wait',
+      'casevar',
+      '--',
+      '/bin/sh',
+      '-c',
+      'echo pwn > "\$1"',
+      'sh',
+      '$proj/.CUBE-SANDBOX/z.yaml',
+    ]);
+    expect(
+      projVariant.exit,
+      isNot(0),
+      reason: 'the case-variant project dot-dir write must be denied',
+    );
+    expect(
+      projVariant.stdout + projVariant.stderr,
+      contains('not permitted'),
+      reason: 'the project variant denial must surface EPERM text',
+    );
+    expect(
+      File('$proj/.CUBE-SANDBOX/z.yaml').existsSync(),
+      isFalse,
+      reason: 'the denied project variant write must not materialize',
+    );
+
+    // PIN: the case-variant READ arm cannot read the env file — and the
+    // fake secret is never printed.
+    final variantRead = run([
+      'launch',
+      '--wait',
+      'casevar',
+      '--',
+      '/bin/cat',
+      '$home/.CUBE-SANDBOX/env/leak.yaml',
+    ]);
+    expect(
+      variantRead.exit,
+      isNot(0),
+      reason: 'the case-variant dot-dir read must be denied (PIN)',
+    );
+    expect(
+      variantRead.stdout + variantRead.stderr,
+      contains('not permitted'),
+      reason: 'the case-variant read denial must surface EPERM text',
+    );
+    expect(
+      variantRead.stdout,
+      isNot(contains(variantSecret)),
+      reason: 'the fake secret must NOT be printed',
+    );
+
+    // CONTROL: a case-variant NON-dot-dir name under the ~ grant stays
+    // writable — the deny is specific to the dot-dir spelling, not a
+    // home lockdown, and the grant is live.
+    final ctl = run([
+      'launch',
+      '--wait',
+      'casevar',
+      '--',
+      '/bin/sh',
+      '-c',
+      'mkdir -p "\$1" && echo ok > "\$1/x.txt"',
+      'sh',
+      '$home/.Demo-State',
+    ]);
+    expect(
+      ctl.exit,
+      0,
+      reason:
+          'the ~ grant must work for non-dot-dir names: '
+          '${ctl.stdout}${ctl.stderr}',
+    );
+    expect(
+      File('$home/.Demo-State/x.txt').existsSync(),
+      isTrue,
+      reason: 'the control write under the grant must land',
+    );
+  });
 }

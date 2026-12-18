@@ -65,7 +65,8 @@ Usage:
       Env (default-deny): --use-env <name|path[,…]> forwards host
       variables into the confined child — the child receives ONLY the
       pinned base set, the explicitly passed variables and the config
-      injects; every other launcher variable is invisible (see Env below).
+      injects; every other launcher variable is not forwarded (see Env
+      below).
       --yaml passes the manifest inline ('-' reads stdin); --yaml +
       --file together is an error. `-- <command…>` overrides the
       harness command.
@@ -104,7 +105,7 @@ Env (default-deny forwarding):
   pinned base set (PATH/HOME/TMPDIR/PWD/USER/LOGNAME/SHELL/LANG/LC_*/TZ/
   TERM/COLORTERM/TERMINFO/TERMINFO_DIRS, present-on-host only), the
   explicitly passed variables, and the config injects — every other
-  launcher variable is invisible. Nothing is inherited; no flag re-enables
+  launcher variable is not forwarded. Nothing is inherited; no flag re-enables
   full inheritance.
   --use-env <name|path[,name|path…]>  forward host variables via a reusable
                        env set. Repeatable; each occurrence takes ONE

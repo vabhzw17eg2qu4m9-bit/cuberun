@@ -45,7 +45,7 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    trailing `/`, no quotes/newlines. `command` is a string or argv
    list — there is no shell, so no quoting or `$VAR` expansion.
 3. **Respect the E10 blocklist.** `~/.ssh`, `~/.gnupg`,
-   `~/Library/Keychains` (+ `/private` spellings) can never appear in
+   `~/Library/Keychains` (+ `/private` spellings) cannot appear in
    `agentRoot`, `extraRead`, `extraWrite` or `--use-*`: manifest paths
    and `CUBE_SANDBOX_EXTRA_WRITE` are rejected outright (exit 2). Do not
    work around this; ssh remotes failing auth under confinement is the
@@ -161,7 +161,7 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    grant, while a set or `user` manifest inside the trusted
    `~/.cube-sandbox` dot-dir is honored even under a broad write grant
    (issue #214 invariant 7: the AC14 SBPL dot-dir denies — write- AND
-   read-denies — make in-sandbox tampering impossible and keep the env
+   read-denies — hold under every grant (kernel-pinned) and keep the env
    dot-dir unreadable to the confined child; a realpath escaping the
    dot-dir is refused). The same trust rule covers `agentRootEnv` (issue #214 AC11): it
    is auto-passed ONLY from a trusted source (user dot-dir file, inline
@@ -188,5 +188,14 @@ parser is the law. Full reference: `docs/config.md` in the cube-sandbox repo.
    launcher env mitigates the limit — nothing secret-shaped remains
    resident to read. For an untrusted harness with a NOT-clean ambient
    env, launch without `--wait` or accept the limit.
+   Known limits (issue #214, stated as limits — not promises): the kernel
+   boundary does not isolate process environ between same-user processes
+   — a confined child can read the environment of other non-platform
+   processes of the same user (kernel-pinned between two confined
+   children); `inject:` values are plain text on disk (host-side readers
+   of the env file/manifest read the literal); secrets must NOT be in a
+   project profile — project profiles are untrusted and the project dir
+   is rw, so the confined child can read project files (the trust refusal
+   stops `pass:`/`agentRootEnv` escalation, not readability).
 10. **Report.** File touched, keys changed, grants added (rw vs ro),
    `sbpl` + `probe` results, and how to launch.

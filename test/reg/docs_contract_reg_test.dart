@@ -378,4 +378,65 @@ void main() {
     expect(read('README.md'), isNot(contains('inherited env')));
     expect(read('docs/config.md'), isNot(contains('inherited env')));
   });
+
+  // --- Issue #214 audit gaps: the R11 limits are stated on EVERY operator
+  // surface, and no surface keeps the over-promising wording (R11: do not use
+  // "impossible", "invisible", "can never" — state limits). Limits, not
+  // promises. Whitespace is normalized so a line-wrapped phrase still pins.
+
+  /// The five operator surfaces that must carry the R11 limits and drop the
+  /// over-promising words: README, docs/config.md, GOAL.md, the agent skill,
+  /// and the generated AGENTS.md manual.
+  Map<String, String> r11Surfaces() => {
+    'README.md': read('README.md'),
+    'docs/config.md': read('docs/config.md'),
+    'GOAL.md': read('GOAL.md'),
+    'SKILL.md': read('skills/cube-sandbox-config/SKILL.md'),
+    'agents_md.dart': generateAgentsMd(),
+  };
+
+  String collapse(String s) => s.replaceAll(RegExp(r'\s+'), ' ');
+
+  test('R11 limits stated on every surface: same-user env read, inject '
+      'plain text, project-profile secret warning', () {
+    for (final entry in r11Surfaces().entries) {
+      final text = collapse(entry.value);
+      expect(
+        text,
+        contains('non-platform processes of the same user'),
+        reason: '${entry.key} must state the same-user env-read limit (R11)',
+      );
+      expect(
+        text,
+        contains('plain text on disk'),
+        reason:
+            '${entry.key} must state that inject: values are plain text on '
+            'disk (R11)',
+      );
+      expect(
+        text,
+        contains('must NOT be in a project profile'),
+        reason:
+            '${entry.key} must carry the project-profile secret warning '
+            '(R11)',
+      );
+    }
+  });
+
+  test('R11 forbidden wording: no operator surface promises with '
+      'impossible / invisible / can never', () {
+    const banned = ['impossible', 'invisible', 'can never'];
+    for (final entry in r11Surfaces().entries) {
+      final lower = collapse(entry.value).toLowerCase();
+      for (final word in banned) {
+        expect(
+          lower,
+          isNot(contains(word)),
+          reason:
+              '${entry.key} must not use the over-promising word "$word" '
+              '(R11: state limits, not promises)',
+        );
+      }
+    }
+  });
 }

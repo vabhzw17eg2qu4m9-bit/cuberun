@@ -107,6 +107,17 @@ spec:
         isNot(0),
         reason: 'the confined checkout must fail EPERM: ${confined.stderr}',
       );
+      // R10: assert the KERNEL's denial text, not only the exit code —
+      // git's failed write into the denied dot-dir surfaces
+      // `Operation not permitted` on the child's stderr (verified on the
+      // host: the unlink warning AND the fatal both carry the text).
+      expect(
+        confined.stdout + confined.stderr,
+        contains('not permitted'),
+        reason:
+            'the denied checkout must surface EPERM text: '
+            '${confined.stdout}${confined.stderr}',
+      );
       expect(
         File('$proj/.cube-sandbox/tracked.yaml').readAsStringSync(),
         contains('v2'),

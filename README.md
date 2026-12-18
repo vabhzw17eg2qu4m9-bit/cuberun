@@ -130,8 +130,9 @@ widened) — parsed by the same parser as user files.
 Every launch re-resolves the manifest and re-emits the profile; staged
 files are content-addressed (`key10` = first 10 hex of md5 of the profile
 text), so **any change to the resolved configuration ⇒ a different key10 ⇒
-the next launch runs the current configuration** — a stale `.sb` can never
-be picked when the source that produced it changed.
+the next launch runs the current configuration** — a stale `.sb` is not
+picked when the source that produced it changed (the key is the profile
+text's own md5).
 
 **What the key sees (rebuilds) vs never sees (no rebuild):** key10 is a
 pure function of the emitted profile — the manifest spec fields, the
@@ -185,8 +186,7 @@ Services GRANT FOLDERS; they never forbid commands — a confined `gh` or
 
 Unknown `--use-x` fails closed listing the catalog. **Never grantable**:
 `~/.ssh`, `~/.gnupg`, `~/Library/Keychains` — rejected from every
-declarative source (impossible-by-construction, asserted by REG
-byte-scans). The operator escape hatches are the human-typed
+declarative source (asserted by REG byte-scans). The operator escape hatches are the human-typed
 `CUBE_SANDBOX_EXTRA_READ` env knob and a blocklisted folder-group
 `read:` — both honored, never silent (loud ⚠ banner).
 
@@ -292,7 +292,7 @@ pinned base set present on the host (`PATH`, `HOME`, `TMPDIR`, `PWD`,
 `USER`, `LOGNAME`, `SHELL`, `LANG`/`LC_*`, `TZ`, `TERM`, `COLORTERM`,
 `TERMINFO`, `TERMINFO_DIRS` — an absent base key is omitted, never
 synthesized), the explicitly passed variables, and config-declared
-injects — every other launcher variable is invisible, and no flag
+injects — every other launcher variable is not forwarded, and no flag
 re-enables full inheritance.
 
 `pass:` maps `SANDBOX_NAME: HOST_NAME` (rename or identity; shorthand
@@ -316,9 +316,10 @@ comma-separated set names or `.yaml` paths). Trust (issue #214
 invariant 7): the USER DOT-DIR is trusted for `pass:` — a bare set name
 (and any `user` manifest) is honored when its OPENED realpath lies
 inside `~/.cube-sandbox`, EVEN under a broad write grant, because the
-AC14 SBPL dot-dir denies make in-sandbox tampering impossible — and the
-same rules deny READS, so the confined child cannot read the env files
-either (no `extraRead` or HOME grant exposes the dot-dir);
+AC14 SBPL dot-dir denies hold under every grant (kernel-pinned by the
+e2e suite) — and the same rules deny READS, so the confined child cannot
+read the env files either (no `extraRead` or HOME grant exposes the
+dot-dir);
 the dot-dir is NOT grant-checked like PATH items, and a realpath that
 escapes the dot-dir (a symlink out) is still refused (exit 2). A path
 item may carry `pass:` only OUTSIDE every write grant, and a project
@@ -369,6 +370,25 @@ replaces the launcher image. A clean launcher env mitigates this limit —
 nothing secret-shaped remains resident to read — but if the ambient env
 is NOT clean, still avoid `--wait` for an untrusted harness; the child's
 OWN environment is default-deny on every shape.
+
+**Known limits (issue #214, stated as limits — not promises)**:
+
+- **Same-user env read** — the kernel boundary does not isolate process
+  environ between same-user processes: a confined child can read the
+  environment of other non-platform processes of the same user
+  (`sysctl(KERN_PROCARGS2)`; kernel-pinned between two confined children
+  by E2E-13c — a resident `--wait` launcher is one such target; platform
+  processes like launchd refuse the read). A clean ambient env mitigates
+  this; for an untrusted harness still launch without `--wait`.
+- **`inject:` values are plain text on disk** — an `inject:` literal
+  lives as text in the env file or manifest. The dot-dir carve-out keeps
+  the CONFINED child away from the user dot-dir, but anything that can
+  read that file on the HOST reads the literal too.
+- **Secrets must NOT be in a project profile** — a project profile is
+  untrusted (no `pass:`, no `agentRootEnv`) and the project dir is rw:
+  the confined child can read project files, and the trust refusal stops
+  `pass:`/`agentRootEnv` escalation, not readability. Project keys arrive
+  ONLY via `--use-env`.
 
 **`agentRootEnv` trust (issue #214 AC11)**: the variable is auto-passed
 ONLY from trusted sources — built-in presets, user dot-dir files, inline

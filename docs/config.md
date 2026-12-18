@@ -159,7 +159,8 @@ Every schema violation (wrong `apiVersion`/`kind`, bad name, unknown
 key, missing/empty command, relative or unsafe `agentRoot`,
 non-list `extraRead`, `network: filtered`…) throws `ConfigException`
 naming the YAML path: printed to stderr, exit 2. Nothing is silently
-ignored — a typo can never degrade to "no grant" or "no confinement".
+ignored — a typo fails closed naming the YAML path; it does not degrade
+to "no grant" or "no confinement".
 
 ### Path sanitation (any declarative path)
 
@@ -244,6 +245,16 @@ The behavior is pinned loudly by
 `test/e2e/dotdir_alias_limits_e2e_test.dart` (current behavior: the
 alias access SUCCEEDS — the pin fails if the limit ever changes,
 forcing the pin and this section to be updated together).
+
+**Case-variant spelling (a CLOSED channel, not a limit).** The denies are
+string-based, but on a case-INSENSITIVE volume (APFS default) the kernel
+matches the variant spelling `.CUBE-SANDBOX` to the real dot-dir too: the
+confined child is refused the case-variant write AND read on BOTH dot-dirs
+under a `~` grant, with `Operation not permitted` (kernel-verified; pinned
+by the `case-variant dot-dir spelling` test with a case-sensitivity guard
+that skips loudly on a case-sensitive volume, where the variant is a
+different directory). A case-variant NON-dot-dir name under the same
+grant stays writable — the deny is specific to the dot-dir spelling.
 
 ## Profile cache: keys, provenance, clean
 
@@ -428,7 +439,7 @@ pinned base set present on the launcher's environ (`PATH`, `HOME`,
 `TERM`, `COLORTERM`, `TERMINFO`, `TERMINFO_DIRS` — a base key absent on
 the host is OMITTED, never synthesized), the explicitly passed
 variables, and config-declared injects. Every other launcher variable is
-invisible to the child; no flag re-enables full inheritance. The base set
+not forwarded to the child; no flag re-enables full inheritance. The base set
 is secret-free, and env names/values never touch the profile text or
 `key10` — env rides the launch, not the cache key.
 
@@ -475,11 +486,11 @@ Trust boundary: `inject:` is allowed from any source. The USER
 DOT-DIR is trusted for `pass:` (issue #214 invariant 7 alignment): a
 bare `~/.cube-sandbox/env/<name>.yaml` set or a `user` manifest is
 honored when its OPENED realpath lies inside `~/.cube-sandbox` — EVEN
-under a broad write grant, because the AC14 SBPL dot-dir denies make
-in-sandbox tampering impossible, and the same rules deny READS, so the
-confined child cannot read the env files either; the dot-dir is NOT
-grant-checked like PATH items, and a realpath that escapes the dot-dir
-(a symlink out) is refused (exit 2 naming the file). A `pass:` from a PATH item is
+under a broad write grant, because the AC14 SBPL dot-dir denies hold
+under every grant (kernel-pinned by the e2e suite), and the same rules
+deny READS, so the confined child cannot read the env files either; the
+dot-dir is NOT grant-checked like PATH items, and a realpath that escapes
+the dot-dir (a symlink out) is refused (exit 2 naming the file). A `pass:` from a PATH item is
 honored ONLY outside every write grant of the run (checked on the
 as-typed path AND the realpath — exit 2 naming the path otherwise). A
 PROJECT-sourced profile may NOT carry `pass:` (exit 2) — project
@@ -532,6 +543,33 @@ remains resident to read — but if the ambient env is NOT clean, still
 avoid `--wait` for an untrusted harness; the child's own environment
 stays default-deny on every shape.
 
+### Same-user env read (inherent limit, issue #214)
+
+The kernel boundary does not isolate process environ between same-user
+processes: a confined child can read the environment of other
+non-platform processes of the same user via
+`sysctl(KERN_PROCARGS2)`. This is kernel-pinned between two confined
+children by E2E-13c in the default-deny e2e suite (the pin asserts the
+channel is OPEN; a future kernel change fails the pin loudly and updates
+this section together). A resident `--wait`/`probe` launcher is one such
+target — the `--wait` limit above is the ancestor variant of it; platform
+processes (launchd) refuse the read. The child's OWN environment stays
+default-deny on every shape — this limit is about reading OTHER
+processes' environ, not about the child's own env.
+
+### `inject:` is plain text on disk; project profiles carry no secrets
+
+- `inject:` values are plain text on disk: an `inject:` literal lives as
+  text in the env file or manifest. The dot-dir carve-out keeps the
+  confined child away from the user dot-dir, but anything that can read
+  that file on the HOST reads the literal too.
+- Secrets must NOT be in a project profile: a project profile is
+  untrusted (no `pass:`, no `agentRootEnv`) and the project dir is rw —
+  the confined child can read project files. The trust refusal stops
+  `pass:`/`agentRootEnv` escalation from an untrusted source; it does not
+  make that source's bytes unreadable. Project keys arrive ONLY via
+  `--use-env`.
+
 ## Env knobs
 
 Colon-separated path lists, `~` expanded, empty entries dropped:
@@ -552,7 +590,7 @@ may ever touch them:
 | source | write-direction violation | read-direction violation |
 | --- | --- | --- |
 | manifest paths / `agentRoot` | `ungrantable path(s) from manifest "name": …` (exit 2, launch refused) | same (direction-agnostic) |
-| `--use-*` service catalog | impossible with the shipped catalog (regression → exit 2) | same |
+| `--use-*` service catalog | the shipped catalog carries no such path (regression → exit 2) | same |
 | `services.yaml` profile | `services.yaml carries ungrantable write path(s) …` (exit 2, launch refused) | honored + loud `⚠ services.yaml carries blocklisted read path …` banner, every launch |
 | `--folders` group | `--folders carries ungrantable write path(s) …` (exit 2, launch refused) | honored + loud `⚠ --folders carries blocklisted read path …` banner, every launch |
 | `CUBE_SANDBOX_EXTRA_WRITE` | hard error, launch refused (exit 2) | n/a |

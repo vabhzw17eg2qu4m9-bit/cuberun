@@ -25,12 +25,17 @@ walking every applicable item.
 
 Each rule comes from a defect that was found in this project.
 
-### R1. Files that the tool reads are closed to the launched program.
+### R1. Files that the tool reads are closed to the launched program where the profile denies them.
 
 Applies to profiles, env files, `services.yaml`, folder groups, the staged `.sb`
-profile, and the `.src` stamp. For each such file, the sandbox profile denies read
-and write on the path as typed and on the real path. This is true for a file in
-`~/.cube-sandbox` and for a file given by `--file` or `--use-env <path>`.
+profile, and the `.src` stamp. The dot-dir files (`~/.cube-sandbox`,
+`<proj>/.cube-sandbox`) are denied read AND write on the path as typed and on the
+real path, and the carve-out holds under every grant. A file given by `--file` or
+`--use-env <path>` that lies UNDER a write grant is NOT closed: the confined child
+can read it via that grant. The trust refusal stops `pass:`/`agentRootEnv`
+escalation from an untrusted source; it does not make the source's bytes
+unreadable (`inject:` literals in it are plain text on disk). State that limit;
+do not promise a granted file is unreadable.
 
 ### R2. The child environment is an allow-list.
 
@@ -128,6 +133,26 @@ Every channel needs a negative test or a documented, accepted limit.
    fails.
 10. Run the tool with fixture values and search all output and all created files for
     the fixture string. The result must be 0 matches.
+
+Operational notes (issue #214 audit gap — which items are automated vs manual):
+
+- Item 4 is AUTOMATED by `.githooks/pre-commit`: a process-start env gate that runs
+  only when lib/bin Dart sources are staged and fails loudly if any
+  `io.Process.start`/`io.Process.run` call site lacks a nearby
+  `includeParentEnvironment:`. A new call site that omits the explicit child env is
+  blocked until the author makes it explicit (R2).
+- Items 5, 6 and 10 remain MANUAL PR steps — they need reviewer judgment or the
+  compiled binary, so they are not a safe grep gate:
+  - Item 5: run `grep -rn "readAsString" lib/` and confirm every config-file read
+    goes through `openOnceText` (`lib/src/open_once.dart`); a bare `readAsString`
+    on a config path is the defect.
+  - Item 6: build the binary (`just build`), then run
+    `cube-sandbox sbpl <profile> | tail -12` for a preset, for `extraWrite: ~`, and
+    for a project profile with `extraRead: ~/.cube-sandbox`; the deny rules must be
+    the last lines.
+  - Item 10: run the tool with fixture values and search all output and all created
+    files for the fixture string (0 matches). The default-deny e2e suite pins the
+    probe-verb output secret scan.
 
 ## 4. Pre-merge checklist
 

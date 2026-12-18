@@ -36,6 +36,11 @@ void main() {
   const slackToken = 'fixture-slack-214';
   const fixtureSecrets = [anthropicKey, workKey, githubToken, slackToken];
 
+  /// E2E-13c fixture marker — rides an inject-only env set (never the
+  /// launcher environ) and is asserted visible ONLY through the pinned
+  /// cross-child environ channel, never printed by the probe report.
+  const crossChildSecret = 'fixture-cross-child-214';
+
   // --- fixtures and helpers (declared before setUp uses them).
 
   String manifest({
@@ -1246,6 +1251,196 @@ with open(sys.argv[1], 'w') as f:
     );
 
     kernelTest(
+      'E2E-13c: cross-sandbox same-user env read — a confined child reads '
+      'another RESIDENT confined child\'s environ (PIN: inherent limit)',
+      () async {
+        // Dependency guard, same shape as E2E-13b: python3 + ctypes, loud.
+        final probe = Process.runSync('python3', ['-c', 'import ctypes']);
+        if (probe.exitCode != 0) {
+          markTestSkipped(
+            'python3/ctypes unavailable on this host: ${probe.stderr}',
+          );
+        }
+        // E2E-13b pins the ANCESTOR channel under the default shape. This
+        // row pins the GENERAL same-user limit (the R11 wording): the
+        // kernel boundary does NOT isolate process environ between
+        // same-user processes — a confined child can read the environ of
+        // another RESIDENT confined child of the same user, inject
+        // literals included (verified on this host: two confined children,
+        // the marker visible through KERN_PROCARGS2). The pin asserts the
+        // CURRENT behavior (the channel is OPEN); if a future kernel closes
+        // it, this test fails LOUDLY and docs/config.md + the R11 wording
+        // update together — never delete the pin silently. Bounded shape:
+        // child A is a resident --wait launch whose python writes its pid
+        // under the rw proj then sleeps <=20s (a hard cap — even a broken
+        // cleanup cannot leave an orphan running); child B rides the
+        // default spawn-and-exit shape and reads A's environ. B's own-pid
+        // arm is the parser positive control. Fixture marker only.
+        final pidMarker = '$proj/e2e-13c-pid.txt';
+        final report = '$proj/e2e-13c-report.txt';
+        File('$home/.cube-sandbox/env/crossset.yaml').writeAsStringSync(
+          envFile('inject:\n  CROSS_MARKER: $crossChildSecret\n'),
+        );
+        profile('cross-a');
+        final a = await Process.start(
+          h.ensureBinary(),
+          [
+            'launch',
+            '--wait',
+            '--use-env',
+            'crossset',
+            'cross-a',
+            '--',
+            'python3',
+            '-c',
+            'import os, sys, time\n'
+                'open(sys.argv[1], "w").write(str(os.getpid()))\n'
+                'time.sleep(20)',
+            pidMarker,
+          ],
+          workingDirectory: proj,
+          environment: launcherEnv(),
+        );
+        try {
+          expect(
+            awaitFile(pidMarker),
+            isTrue,
+            reason: 'confined child A must write its pid under the rw proj',
+          );
+          final reader = '''
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None)
+
+def sections(pid):
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return None
+    b = buf.raw
+    argc = struct.unpack('i', b[:4])[0]
+    nul = b.find(b'\\0', 4)
+    region_end = 4 + ((nul - 4 + 1 + 7) // 8) * 8
+    pos = region_end
+    argv = []
+    for _ in range(argc):
+        e = b.find(b'\\0', pos)
+        if e < 0:
+            break
+        argv.append(b[pos:e])
+        pos = e + 1
+    env = []
+    while pos < len(b):
+        e = b.find(b'\\0', pos)
+        if e < 0:
+            break
+        s = b[pos:e]
+        if s:
+            env.append(s)
+        pos = e + 1
+    return env
+
+marker = sys.argv[3].encode()
+out = []
+own_env = sections(os.getpid())
+out.append('own-env-count=%d' % len(own_env))
+out.append('own-sees-marker=%s' % any(marker in e for e in own_env))
+target_pid = int(open(sys.argv[1]).read().strip())
+t_env = sections(target_pid)
+if t_env is None:
+    out.append('target-sysctl=FAILED')
+else:
+    out.append('target-env-count=%d' % len(t_env))
+    out.append('target-sees-marker=%s' % any(marker in e for e in t_env))
+with open(sys.argv[2], 'w') as f:
+    f.write('\\n'.join(out) + '\\n')
+''';
+          final b = h.launchCubeSandbox([
+            'launch',
+            '--use-env',
+            'crossset',
+            'cross-a',
+            '--',
+            'python3',
+            '-c',
+            reader,
+            pidMarker,
+            report,
+            crossChildSecret,
+          ], env: launcherEnv());
+          expect(
+            b.exit,
+            0,
+            reason:
+                'spawn-and-exit: exit 0 = the spawn succeeded: '
+                '${b.stderr}',
+          );
+          expect(
+            awaitFile(report),
+            isTrue,
+            reason: 'confined child B must write its report under the rw proj',
+          );
+          final out = File(report).readAsStringSync();
+          // Parser positive control: B's OWN environ channel works and its
+          // injected marker is visible — a broken parser fails loudly, not
+          // silently.
+          expect(
+            out,
+            contains('own-sees-marker=True'),
+            reason:
+                'positive control: the environ channel works on B\'s own pid',
+          );
+          // The real pin: the resident confined child A's environ section
+          // is readable from confined child B — inject literal included.
+          expect(
+            out,
+            isNot(contains('target-sysctl=FAILED')),
+            reason: 'the target read must succeed on this host: $out',
+          );
+          expect(
+            out,
+            contains('target-sees-marker=True'),
+            reason:
+                'PIN (inherent same-user limit): a confined child reads another '
+                'resident confined child\'s environ — see docs/config.md '
+                '"Same-user env read" and the R11 wording; if this changes, '
+                'update the pin + docs together',
+          );
+          // The report carries BOOLEANS only — never the marker value.
+          expect(
+            out,
+            isNot(contains(crossChildSecret)),
+            reason: 'the report never prints the marker value',
+          );
+          print(
+            'E2E-13c cross-child channel: '
+            '${out.trim().replaceAll('\n', ' | ')}',
+          );
+        } finally {
+          // Bounded cleanup (AGENTS.md §0.4): kill A's child (the sleeper)
+          // first, then A's resident launcher; the 20s sleep cap bounds any
+          // leak even if both kills miss.
+          final pidFile = File(pidMarker);
+          if (pidFile.existsSync()) {
+            final pid = int.tryParse(pidFile.readAsStringSync().trim());
+            if (pid != null) {
+              Process.killPid(pid, ProcessSignal.sigterm);
+            }
+          }
+          final exited = await a.exitCode.timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => -1,
+          );
+          if (exited == -1) {
+            a.kill();
+          }
+        }
+      },
+    );
+
+    kernelTest(
       'E2E-15/AC15: no warning when nothing secret-shaped is dropped',
       () {
         if (!secretShapedDropped()) {
@@ -1339,6 +1534,39 @@ with open(sys.argv[1], 'w') as f:
         );
       }
     });
+
+    kernelTest('R8: the probe verb carries NO fixture secret VALUE in its '
+        'output (stdout + stderr)', () {
+      // The fixture secrets ride the launcher environ under secret-shaped
+      // names (the same planting shape as every other row here). `probe`
+      // keeps the launcher RESIDENT while its confined diagnostic children
+      // run — the report lines, the env-drop listing and the banner must
+      // carry NAMES only, never values (R8: probe is one of the output
+      // surfaces the secret scan covers).
+      final r = run(['probe', 'demo']);
+      expect(
+        r.exit,
+        0,
+        reason:
+            'the fixture profile must probe clean: '
+            '${r.stdout}${r.stderr}',
+      );
+      final all = r.stdout + r.stderr;
+      for (final s in fixtureSecrets) {
+        expect(
+          all,
+          isNot(contains(s)),
+          reason: 'probe output must never carry a fixture secret value',
+        );
+      }
+      // Positive control: the drop listing NAMES the secret-shaped
+      // variables (names only — the values above are absent).
+      expect(
+        all,
+        contains('ANTHROPIC_API_KEY'),
+        reason: 'the env-drop listing names the secret-shaped variable',
+      );
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1385,6 +1613,16 @@ with open(sys.argv[1], 'w') as f:
           isFalse,
           reason: '$target must not exist after the denied write',
         );
+        // R10: assert the KERNEL's denial text, not just the exit code —
+        // the shell's failed redirection surfaces `Operation not permitted`
+        // on the child's stderr, which the launcher inherits verbatim.
+        expect(
+          r.stdout + r.stderr,
+          contains('not permitted'),
+          reason:
+              'the denied write must surface EPERM text: ${r.stdout}'
+              '${r.stderr}',
+        );
       }
     });
 
@@ -1412,6 +1650,13 @@ with open(sys.argv[1], 'w') as f:
             isNot(0),
             reason: 'write to $target must fail under ~ grant',
           );
+          // R10: the kernel's EPERM text must surface even under the broad
+          // parent grant (the deny rides last, not the grant's exit code).
+          expect(
+            r.stdout + r.stderr,
+            contains('not permitted'),
+            reason: 'EPERM text under the ~ grant: ${r.stdout}${r.stderr}',
+          );
         }
       },
     );
@@ -1435,6 +1680,11 @@ with open(sys.argv[1], 'w') as f:
           '$home/.cube-sandbox/y.yaml',
         ]);
         expect(r.exit, isNot(0));
+        expect(
+          r.stdout + r.stderr,
+          contains('not permitted'),
+          reason: 'EPERM text under the same-length grant',
+        );
       },
     );
 
@@ -1456,6 +1706,11 @@ with open(sys.argv[1], 'w') as f:
         '$home/.cube-sandbox/y.yaml',
       ]);
       expect(r.exit, isNot(0));
+      expect(
+        r.stdout + r.stderr,
+        contains('not permitted'),
+        reason: 'EPERM text under the deeper grant',
+      );
     });
 
     kernelTest('E2E-14: symlink dot-dir swap under ~ grant is EPERM '
@@ -1480,6 +1735,12 @@ with open(sys.argv[1], 'w') as f:
         '$home/.cube-sandbox',
       ]);
       expect(rm.exit, isNot(0), reason: 'rm of the as-typed symlink must fail');
+      // R10: the unlink denial surfaces the kernel's EPERM text.
+      expect(
+        rm.stdout + rm.stderr,
+        contains('not permitted'),
+        reason: 'rm of the as-typed symlink must surface EPERM text',
+      );
       final mkdir = run([
         'launch',
         '--wait',
@@ -1492,6 +1753,18 @@ with open(sys.argv[1], 'w') as f:
         '$home/.cube-sandbox',
       ]);
       expect(mkdir.exit, isNot(0), reason: 'mkdir in the link place must fail');
+      // HONEST NOTE (R10): this leg CANNOT surface EPERM text — the target
+      // name already exists (the symlink itself), so the kernel answers
+      // mkdir(2) with EEXIST at path resolution, before any sandbox write
+      // check runs (measured on the host: "File exists"). The leg is
+      // therefore pinned by the exit code + the filesystem state below
+      // (the link survives, the real dir stays untouched); the EPERM text
+      // assertions ride the rm and realpath-write legs of this test.
+      expect(
+        Link('$home/.cube-sandbox').existsSync(),
+        isTrue,
+        reason: 'the as-typed symlink must survive the denied mkdir (no swap)',
+      );
       final through = run([
         'launch',
         '--wait',
@@ -1508,15 +1781,37 @@ with open(sys.argv[1], 'w') as f:
         isNot(0),
         reason: 'write through the realpath must fail',
       );
+      expect(
+        through.stdout + through.stderr,
+        contains('not permitted'),
+        reason: 'the realpath write must surface EPERM text',
+      );
+      expect(
+        File('$real/z.yaml').existsSync(),
+        isFalse,
+        reason: 'the denied realpath write must not create the file',
+      );
     });
 
     kernelTest('E2E-14: a MISSING dot-dir still gets the as-typed deny '
         '(mkdir EPERM)', () {
+      // HONEST NOTE: the profile resolves from the PROJECT dot-dir — the
+      // project lookup precedes the user dot-dir lookup, and the user
+      // lookup is what materializes the dot-dir host-side (ensureAgentsMd,
+      // issue #204). A preset/user-name launch would re-create
+      // `$home/.cube-sandbox` BEFORE the spawn (verified on the host: the
+      // child's mkdir then answers EEXIST, "File exists" — the filesystem,
+      // not the sandbox), so this arm resolves a project profile and the
+      // dot-dir stays genuinely MISSING at spawn — the as-typed deny is the
+      // only rule that can refuse the create.
+      File(
+        '$proj/.cube-sandbox/miss.yaml',
+      ).writeAsStringSync(manifest(name: 'miss', command: '/usr/bin/true'));
       Directory('$home/.cube-sandbox').deleteSync(recursive: true);
       final r = run([
         'launch',
         '--wait',
-        'fa',
+        'miss',
         '--',
         '/bin/sh',
         '-c',
@@ -1528,6 +1823,19 @@ with open(sys.argv[1], 'w') as f:
         r.exit,
         isNot(0),
         reason: 'the child cannot create the denied dir',
+      );
+      // R10: the missing dir is covered by the as-typed rule — the kernel
+      // refuses the create WITH its text (verified on the host: mkdir(2)
+      // of the missing denied name is EPERM, not ENOENT).
+      expect(
+        r.stdout + r.stderr,
+        contains('not permitted'),
+        reason: 'the denied mkdir must surface EPERM text',
+      );
+      expect(
+        Directory('$home/.cube-sandbox').existsSync(),
+        isFalse,
+        reason: 'the denied dot-dir must not materialize',
       );
     });
 
@@ -1641,6 +1949,13 @@ with open(sys.argv[1], 'w') as f:
         isNot(contains(fakeSecret)),
         reason: 'the fake secret must NOT be printed',
       );
+      // R10: the read denial surfaces the kernel's EPERM text (cat's
+      // failed open rides the child's stderr, inherited verbatim).
+      expect(
+        r.stdout + r.stderr,
+        contains('not permitted'),
+        reason: 'the denied read must surface EPERM text',
+      );
       print('AC14-read extraRead arm stderr: ${r.stderr.trim()}');
     });
 
@@ -1669,6 +1984,13 @@ with open(sys.argv[1], 'w') as f:
         isNot(contains(fakeSecret)),
         reason: 'the fake secret must NOT be printed',
       );
+      // R10: EPERM text under the HOME-wide rw grant — the dot-dir
+      // read-deny rides last and wins over the grant.
+      expect(
+        r.stdout + r.stderr,
+        contains('not permitted'),
+        reason: 'the denied read must surface EPERM text',
+      );
       print('AC14-read extraWrite arm stderr: ${r.stderr.trim()}');
     });
 
@@ -1692,6 +2014,12 @@ with open(sys.argv[1], 'w') as f:
         r.stdout,
         isNot(contains(fakeSecret)),
         reason: 'the fake secret must NOT be printed',
+      );
+      // R10: EPERM text on the no-grant baseline arm too.
+      expect(
+        r.stdout + r.stderr,
+        contains('not permitted'),
+        reason: 'the denied read must surface EPERM text',
       );
     });
 

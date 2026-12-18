@@ -194,7 +194,7 @@ pinned base set present on the host (PATH, HOME, TMPDIR, PWD, USER,
 LOGNAME, SHELL, LANG + every LC_*, TZ, TERM, COLORTERM, TERMINFO,
 TERMINFO_DIRS — a base key absent on the host is omitted, never
 synthesized), the explicitly passed variables, and config-declared
-injects. Every other launcher variable is invisible; no flag re-enables
+injects. Every other launcher variable is not forwarded; no flag re-enables
 full inheritance.
 
     spec:
@@ -207,8 +207,8 @@ full inheritance.
 
 `pass:` is a map or a shorthand list (`pass: [GITHUB_TOKEN]`); never
 mixed, no duplicates. A HOST variable absent on the host means the
-sandbox name does not exist in the child (never empty). A base key can
-never be passed; `inject:` MAY set TZ/TERM/COLORTERM/LANG/LC_* (it
+sandbox name does not exist in the child (never empty). A base key
+cannot be passed; `inject:` MAY set TZ/TERM/COLORTERM/LANG/LC_* (it
 replaces the host value) but never PATH/HOME/TMPDIR and friends —
 exit 2.
 
@@ -233,7 +233,7 @@ A bare name reads ONLY `~/.cube-sandbox/env/<name>.yaml`. The user
 dot-dir is trusted for `pass:` (issue #214 invariant 7): a bare set or a
 `user` manifest whose OPENED realpath lies inside `~/.cube-sandbox` is
 honored EVEN under a broad write grant — the AC14 SBPL dot-dir
-write-denies make in-sandbox tampering impossible, so the dot-dir is
+write-denies hold under every grant (kernel-pinned), so the dot-dir is
 NOT grant-checked like PATH items; a realpath escaping the dot-dir is
 exit 2. A path item must lie OUTSIDE every write grant to carry `pass:`
 (a `pass:` under a write grant is exit 2; `inject:` stays allowed). A
@@ -274,6 +274,16 @@ limit — nothing secret-shaped remains resident to read — but if the
 ambient env is NOT clean, still avoid `--wait` for an untrusted
 harness; the child's own environment is default-deny on every shape.
 
+Known limits (stated as limits — not promises): the kernel boundary does
+not isolate process environ between same-user processes — a confined
+child can read the environment of other non-platform processes of the
+same user (kernel-pinned between two confined children); `inject:`
+values are plain text on disk (host-side readers of the env file or
+manifest read the literal); secrets must NOT be in a project profile —
+project profiles are untrusted and the project dir is rw, so the
+confined child can read project files (the trust refusal stops
+`pass:`/`agentRootEnv` escalation, not readability).
+
 ## Safety
 
 - Never hand-edit a staged cache profile (`harness-<key10>.sb`) or its
@@ -287,8 +297,8 @@ harness; the child's own environment is default-deny on every shape.
   read-denied under confinement (issue #214 AC14): the deny rules ride
   last (last-match-wins), on the as-typed path AND its realpath, in both
   macOS spellings — the carve-out holds even under a broad `~` write
-  grant, under `extraRead` or HOME read grants (the confined child can
-  never read the env dot-dir; env files are read host-side before
+  grant, under `extraRead` or HOME read grants (the confined child cannot
+  read the env dot-dir; env files are read host-side before
   staging), and a symlink dot-dir swap is denied too. A confined git
   operation that changes TRACKED files under the project dot-dir, or
   nested cube-sandbox staging, fails with EPERM by design (issue #214

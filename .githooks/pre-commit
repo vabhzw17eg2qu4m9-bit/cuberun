@@ -47,3 +47,29 @@ if echo "$STAGED_DART" | grep -qE '^(lib|bin)/'; then
       ;;
   esac
 fi
+
+# 3. Process-start env gate (AGENTS.md §3 item 4 / R2) — only when lib/bin
+#    Dart sources are staged. Every io.Process.start/run call site must declare
+#    an explicit environment AND a controlled includeParentEnvironment, so the
+#    child env is an allow-list and never inherited by default. A new call site
+#    that omits it fails LOUDLY until the author makes the env explicit.
+#    §3 items 5/6/10 are MANUAL PR steps (they need reviewer judgment or the
+#    compiled binary) — see docs/security/AGENT_SECURITY_CHECKLIST.md §3.
+if echo "$STAGED_DART" | grep -qE '^(lib|bin)/'; then
+  GATE_FAIL=0
+  PROCESS_SITES=$(grep -rnE 'io\.Process\.(start|run)\(' lib/ bin/ 2>/dev/null || true)
+  if [ -n "$PROCESS_SITES" ]; then
+    while IFS=: read -r GATE_FILE GATE_LINE _REST; do
+      [ -n "$GATE_FILE" ] || continue
+      GATE_WINDOW=$(sed -n "$((GATE_LINE + 1)),$((GATE_LINE + 25))p" "$GATE_FILE" 2>/dev/null || true)
+      if ! printf '%s' "$GATE_WINDOW" | grep -q 'includeParentEnvironment:'; then
+        echo "❌ $GATE_FILE:$GATE_LINE — io.Process.start/run without includeParentEnvironment nearby (AGENTS.md §3 item 4 / R2: the child env is an allow-list)" >&2
+        GATE_FAIL=1
+      fi
+    done <<< "$PROCESS_SITES"
+  fi
+  if [ "$GATE_FAIL" -ne 0 ]; then
+    echo "❌ process-start env gate failed — make the child env explicit (R2)." >&2
+    exit 1
+  fi
+fi

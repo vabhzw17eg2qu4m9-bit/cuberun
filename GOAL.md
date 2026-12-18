@@ -38,7 +38,7 @@ and makes a new confined harness a YAML file instead of a fork.
   never forbids commands: with the kernel folder restrictions in place,
   no command is dangerous — it simply cannot reach anything outside its
   grants (owner's exact reasoning, keep it verbatim in spirit).
-- **Pinned principle (v3):** confinement must be INVISIBLE to working
+- **Pinned principle (v3):** confinement must not change working
   commands — every tool command that works unconfined (e.g. `git pull`)
   must work identically under the profile, or the profile is wrong, not
   the command. The tool-compat matrix (below) is the proof, per tool,
@@ -107,7 +107,8 @@ Invariants:
   inherited, never logged. `pass:` from the trusted USER DOT-DIR
   (`~/.cube-sandbox/**` env sets and user manifests, via the opened
   realpath) is honored even under a broad write grant — the SBPL dot-dir
-  denies (AC14) make in-sandbox tampering impossible, and the same rules
+  denies (AC14) hold under every grant (kernel-pinned by the e2e suite),
+  and the same rules
   deny READS, so `extraRead` or HOME grants never expose the dot-dir to
   the confined child; PATH items under a write grant are refused, and a
   realpath escaping the dot-dir is refused.
@@ -134,6 +135,18 @@ Invariants:
   launcher env additionally mitigates the limit — nothing secret-shaped
   remains resident to read. For an untrusted harness with a NOT-clean
   ambient env, launch without `--wait` or accept the limit.
+- **Same-user env read limit (#214):** the kernel boundary does not
+  isolate process environ between same-user processes — a confined child
+  can read the environment of other non-platform processes of the same
+  user (kernel-pinned between two confined children by the default-deny
+  e2e suite). That is the general form of the `--wait` limit above; the
+  child's OWN environment stays default-deny on every shape.
+- **`inject:`/project-profile limits (#214):** `inject:` values are plain
+  text on disk (env files/manifests — host-side readers of those files
+  read the literal). Secrets must NOT be in a project profile: project
+  profiles are untrusted and the project dir is rw, so the confined child
+  can read project files — the trust refusal stops `pass:`/`agentRootEnv`
+  escalation from them, not their readability.
 - **Signal faithfulness:** under `--wait`, a child killed by signal n
   ⇒ launcher exits `128 + n` (POSIX; the PoC's hard-coded 143 is
   generalized). In the default spawn-and-exit mode the terminal owns
@@ -214,7 +227,7 @@ anything outside the union of grants.
   parser (resolution: project > user > built-in catalog).
 - **excluded (with rationale):** `--use-ssh` and ANY grant touching
   `~/.ssh`, `~/.gnupg` or the login Keychain — never offered in the
-  catalog and impossible-by-construction from user snippets (path
+  catalog and user snippets cannot grant them (path
   blocklist, E10); `--use-docker` (the docker socket equals root on
   this host class).
 
@@ -433,7 +446,8 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
   passes through; the probe still must pass (E2E tolerates the warning).
 - **E4 — SBPL literal injection.** Manifest/env paths containing `"`,
   newline, or `..` climbs are REJECTED at parse/resolve
-  (impossible-by-construction); UT feeds attack strings.
+  (a forbidden-character string cannot reach the profile text); UT feeds
+  attack strings.
 - **E5 — PATH lookup happens INSIDE the sandbox.** The dir holding the
   command (and its shebang interpreter, e.g. node for pi) must be
   read-granted or nothing starts; runtime-prefix detection covers
@@ -441,7 +455,8 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
 - **E6 — signals.** Ctrl-C reaching the child (SIGINT) must surface as
   130, not cube-sandbox's own exit; UT on the mapping.
 - **E7 — stale staged profiles.** Content-keyed filenames make
-  collisions impossible; identical text is not rewritten (mtime
+  accidental collisions a negligible risk (first 10 hex of md5);
+  identical text is not rewritten (mtime
   stable). Superseded keys are NOT silently harmless (issue #69): each
   staged profile carries a `.src` provenance stamp so a changed source
   under a live key is loud, a differing same-stem copy in another chain
@@ -463,7 +478,7 @@ Merge rule: **a red `integration` or `build` job blocks merge even when
   Keychains` (and their `/private` spellings) are rejected at resolve
   from every DECLARATIVE source — built-in catalog, user service
   snippets, manifest `extraRead`/`extraWrite` —
-  impossible-by-construction; REG byte-scans every emitted profile for
+  and REG byte-scans every emitted profile for
   those allow lines. The single escape hatch is the human-typed
   `CUBE_SANDBOX_EXTRA_READ` env knob (operator's explicit decision): it is
   honored but NEVER silent — `launch`/`show` print a loud ⚠ banner naming
